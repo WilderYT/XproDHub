@@ -1,5 +1,5 @@
 --[[
-    RCU Minions v0.4 - recolectar + huevo automático + Anti-AFK
+    RCU Minions v0.5 - recolectar + huevo automático + Anti-AFK
     No dispara remotes por su cuenta, no compra y no toca "Pick Up".
     El autoclick usa las funciones del ClickController del propio juego.
     Ciclo: camina en zigzag por la granja -> va al huevo -> pulsa el botón
@@ -12,7 +12,7 @@ local CONFIG = {
     pausaVuelta = 5,   -- segundos de espera entre vueltas
     llegada = 2.5,     -- distancia para dar un punto por alcanzado
     distanciaMax = 120, -- si estás más lejos de la zona, se detiene
-    minutosHuevo = 5,   -- tiempo en el huevo entre recolecciones
+    minutosHuevo = 10,  -- tiempo en el huevo entre recolecciones
     vueltasPorCiclo = 1,
     textosAuto = { "automático", "automatico", "auto" },
 }
@@ -338,8 +338,9 @@ local function turnoHuevo(mia)
         end
         local quedan = CONFIG.minutosHuevo * 60
         while sigue(mia) and quedan > 0 do
-            estado = string.format("Huevo %d:%02d",
-                math.floor(quedan / 60), quedan % 60)
+            estado = string.format("Huevo %d:%02d:%02d",
+                math.floor(quedan / 3600),
+                math.floor(quedan % 3600 / 60), quedan % 60)
             pintar()
             task.wait(1)
             quedan = quedan - 1
@@ -766,9 +767,11 @@ boton(pHuevo, function() return "Punto de paso (" .. #camino .. ")" end,
         if p then table.insert(camino, p) guardarHuevo() end
     end)
 boton(pHuevo, function()
-    return "Tiempo en huevo: " .. CONFIG.minutosHuevo .. " min"
+    local m = CONFIG.minutosHuevo
+    return "Tiempo en huevo: "
+        .. (m >= 60 and (m / 60 .. " h") or (m .. " min"))
 end, function()
-    CONFIG.minutosHuevo = siguienteValor({ 2, 5, 10, 15 },
+    CONFIG.minutosHuevo = siguienteValor({ 10, 30, 60, 120, 180 },
         CONFIG.minutosHuevo)
 end)
 boton(pHuevo, "Probar botón Automático", function()
@@ -824,4 +827,4 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v0.4 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v0.5 cargado. Esquinas guardadas: " .. #esquinas)
