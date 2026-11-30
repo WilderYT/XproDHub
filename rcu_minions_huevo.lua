@@ -1,6 +1,7 @@
 --[[
-    RCU Minions v0.3 - recolectar + huevo automático + Anti-AFK
-    No usa remotes, no compra nada y no toca "Pick Up".
+    RCU Minions v0.4 - recolectar + huevo automático + Anti-AFK
+    No dispara remotes por su cuenta, no compra y no toca "Pick Up".
+    El autoclick usa las funciones del ClickController del propio juego.
     Ciclo: camina en zigzag por la granja -> va al huevo -> pulsa el botón
     "Automático" del juego -> espera X minutos -> repite.
     Sin huevo marcado, solo recolecta.
@@ -423,60 +424,80 @@ task.spawn(function()
 end)
 
 -------------------------------------------------------------------
--- DIAGNÓSTICO DE CLIC (solo lee, no dispara nada)
+-- AUTOCLICK (sin tocar la pantalla)
 -------------------------------------------------------------------
-local function diagnosticoClic()
-    local lineas = { "--- CONTROLADORES ---" }
-    local function anotar(t) table.insert(lineas, t) end
+local autoclick = false
+local clicsPorSegundo = 0
+local genClic = 0
+local controlador = nil
 
-    pcall(function()
-        local carpeta = jugador.PlayerScripts.Client.Controllers
-        for _, m in ipairs(carpeta:GetDescendants()) do
-            if m:IsA("ModuleScript") then
-                anotar(m:GetFullName())
-                local n = m.Name:lower()
-                if n:find("click") or n:find("tap") then
-                    local ok, mod = pcall(require, m)
-                    if ok and type(mod) == "table" then
-                        for k, v in pairs(mod) do
-                            anotar("    ." .. tostring(k) .. " : " .. type(v))
-                        end
-                    else
-                        anotar("    require falló: " .. tostring(mod))
-                    end
-                    if decompile then
-                        local bien, codigo = pcall(decompile, m)
-                        if bien then
-                            anotar(tostring(codigo):sub(1, 12000))
-                        end
-                    end
+local function obtenerControlador()
+    if controlador then return controlador end
+    local ok, resultado = pcall(function()
+        local mod = require(jugador.PlayerScripts.Client.Controllers.ClickController)
+        mod:canClick() -- falla si el juego no lo ha inicializado
+        return mod
+    end)
+    if ok then
+        controlador = resultado
+    else
+        warn("[Minions] ClickController no disponible: " .. tostring(resultado))
+    end
+    return controlador
+end
+
+local function alternarAutoclick()
+    if autoclick then
+        autoclick = false
+        clicsPorSegundo = 0
+        return
+    end
+    local c = obtenerControlador()
+    if not c then return end
+    autoclick = true
+    genClic = genClic + 1
+    local mia = genClic
+    task.spawn(function()
+        local hechos, inicio, total = 0, os.clock(), 0
+        while corriendo and autoclick and genClic == mia do
+            local ok, err = pcall(function()
+                -- canClick respeta el límite de velocidad del juego
+                if c:canClick() then
+                    c:setLastClickType(1)
+                    c:setDebounce()
+                    c:doClick()
+                    hechos = hechos + 1
                 end
+            end)
+            if not ok then
+                warn("[Minions] Autoclick detenido: " .. tostring(err))
+                autoclick = false
+            end
+            task.wait()
+            if os.clock() - inicio >= 1 then
+                clicsPorSegundo = math.floor(hechos / (os.clock() - inicio) + 0.5)
+                total = total + 1
+                if total == 3 then
+                    print("[Minions] Autoclick: " .. clicsPorSegundo .. " clics/s")
+                end
+                hechos, inicio = 0, os.clock()
+                pintar()
             end
         end
+        pintar()
     end)
+end
 
-    anotar("--- BOTONES VISIBLES ---")
-    pcall(function()
-        for _, b in ipairs(jugador.PlayerGui.MainUI:GetDescendants()) do
-            if b:IsA("GuiButton") and visible(b) then
-                local senales = {}
-                if getconnections then
-                    for _, s in ipairs({ "Activated", "MouseButton1Click",
-                        "MouseButton1Down", "MouseButton1Up" }) do
-                        if conectado(b[s]) then table.insert(senales, s) end
-                    end
-                end
-                anotar(string.format("%s | pos %d,%d | %s", b:GetFullName(),
-                    b.AbsolutePosition.X, b.AbsolutePosition.Y,
-                    table.concat(senales, ",")))
-            end
-        end
-    end)
+-- El Auto Clicker propio del juego (el juego comprueba si lo tienes)
+local function autoDelJuegoEncendido()
+    if not controlador then return false end
+    local ok, v = pcall(function() return controlador:getAutoClicker() end)
+    return ok and v == true
+end
 
-    local salida = table.concat(lineas, "\n")
-    if writefile then pcall(writefile, "rcu_clic.txt", salida) end
-    if setclipboard then pcall(setclipboard, salida) end
-    warn("[Minions] Diagnóstico de clic listo: " .. #lineas .. " líneas")
+local function alternarAutoDelJuego()
+    local c = obtenerControlador()
+    if c then c:setAutoClicker(not c:getAutoClicker()) end
 end
 
 -------------------------------------------------------------------
@@ -763,12 +784,12 @@ end)
 
 -- CLIC
 local pClic = pagina("Clic", 3)
-local nota = fila(pClic, "TextLabel")
-nota.Size = UDim2.new(1, -6, 0, 62)
-nota.Text = "Autoclick aún no incluido. Toca el botón y envía el resultado."
-boton(pClic, "Diagnóstico de clic", function()
-    task.spawn(diagnosticoClic)
-end)
+interruptor(pClic, function()
+    return autoclick and ("Autoclick (" .. clicsPorSegundo .. "/s)")
+        or "Autoclick extra"
+end, function() return autoclick end, alternarAutoclick)
+interruptor(pClic, "Auto del juego", autoDelJuegoEncendido,
+    alternarAutoDelJuego)
 
 -- AJUSTES
 local ajustes = pagina("Ajustes", 4)
@@ -792,6 +813,7 @@ boton(ajustes, "Cerrar script", detener)
 
 cargar()
 cargarHuevo()
+obtenerControlador()
 mostrar("Granja")
 pintar()
 
@@ -802,4 +824,4 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v0.3 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v0.4 cargado. Esquinas guardadas: " .. #esquinas)
