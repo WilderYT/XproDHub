@@ -1,5 +1,5 @@
 --[[
-    RCU Minions v0.5 - recolectar + huevo automático + Anti-AFK
+    RCU Minions v0.6 - recolectar + huevo automático + Anti-AFK
     No dispara remotes por su cuenta, no compra y no toca "Pick Up".
     El autoclick usa las funciones del ClickController del propio juego.
     Ciclo: camina en zigzag por la granja -> va al huevo -> pulsa el botón
@@ -502,6 +502,35 @@ local function alternarAutoDelJuego()
 end
 
 -------------------------------------------------------------------
+-- GUARDAR / CARGAR AJUSTES
+-------------------------------------------------------------------
+local ARCHIVO_AJUSTES = "rcu_ajustes_" .. tostring(game.PlaceId) .. ".json"
+
+local function guardarAjustes()
+    if not writefile then return end
+    pcall(function()
+        writefile(ARCHIVO_AJUSTES, HttpService:JSONEncode({
+            separacion = CONFIG.separacion,
+            minutosHuevo = CONFIG.minutosHuevo,
+            autoclick = autoclick,
+            antiAFK = antiAFK,
+        }))
+    end)
+end
+
+local function cargarAjustes()
+    if not (readfile and isfile) then return end
+    pcall(function()
+        if not isfile(ARCHIVO_AJUSTES) then return end
+        local d = HttpService:JSONDecode(readfile(ARCHIVO_AJUSTES))
+        CONFIG.separacion = tonumber(d.separacion) or CONFIG.separacion
+        CONFIG.minutosHuevo = tonumber(d.minutosHuevo) or CONFIG.minutosHuevo
+        if d.antiAFK ~= nil then antiAFK = d.antiAFK end
+        if d.autoclick and not autoclick then alternarAutoclick() end
+    end)
+end
+
+-------------------------------------------------------------------
 -- INTERFAZ (ventana arrastrable con pestañas)
 -------------------------------------------------------------------
 local FONDO = Color3.fromRGB(18, 19, 26)
@@ -682,6 +711,7 @@ local function boton(padre, texto, alTocar)
     conectar(b.Activated, function()
         local ok, err = pcall(alTocar)
         if not ok then warn("[Minions] " .. tostring(err)) end
+        if corriendo then guardarAjustes() end
         pintar()
     end)
     return b
@@ -817,6 +847,7 @@ boton(ajustes, "Cerrar script", detener)
 cargar()
 cargarHuevo()
 obtenerControlador()
+cargarAjustes()
 mostrar("Granja")
 pintar()
 
@@ -827,4 +858,4 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v0.5 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v0.6 cargado. Esquinas guardadas: " .. #esquinas)
