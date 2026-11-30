@@ -1,11 +1,13 @@
 --[[
-    RCU Minions v0.6 - recolectar + huevo automático + Anti-AFK
-    No dispara remotes por su cuenta, no compra y no toca "Pick Up".
-    El autoclick usa las funciones del ClickController del propio juego.
-    Ciclo: camina en zigzag por la granja -> va al huevo -> pulsa el botón
-    "Automático" del juego -> espera X minutos -> repite.
-    Sin huevo marcado, solo recolecta.
+    RCU Minions v0.7
+    Recolectar + huevo con vigilante + premios + autoclick + Anti-AFK
+    No compra y no toca "Pick Up".
+    Usa los controladores del propio juego (huevo, clic, datos).
+    Con "Iniciar solo al entrar" puede ir en la carpeta autoexec de Delta.
 ]]
+
+-- En autoexec se ejecuta en cualquier juego: salir si no es este
+if game.PlaceId ~= 74260430392611 then return end
 
 local CONFIG = {
     separacion = 6,    -- studs entre filas (también hay botón)
@@ -14,14 +16,23 @@ local CONFIG = {
     distanciaMax = 120, -- si estás más lejos de la zona, se detiene
     minutosHuevo = 10,  -- tiempo en el huevo entre recolecciones
     vueltasPorCiclo = 1,
-    textosAuto = { "automático", "automatico", "auto" },
 }
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 local UserInput = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local temprano = not game:IsLoaded()
+if temprano then game.Loaded:Wait() end
 local jugador = Players.LocalPlayer
+local pantallas = jugador:WaitForChild("PlayerGui")
+if not pantallas:FindFirstChild("MainUI") then
+    temprano = true
+    pantallas:WaitForChild("MainUI", 60)
+end
+if temprano then task.wait(15) end -- deja que el juego termine de arrancar
 
 local entorno = (getgenv and getgenv()) or _G
 -- Cierra la base anterior o una copia previa de este script
@@ -42,6 +53,11 @@ local camino = {} -- puntos de paso desde la granja hasta el huevo
 local huevo = nil
 local estado = "OFF"
 local ARCHIVO_HUEVO = "rcu_huevo_" .. tostring(game.PlaceId) .. ".json"
+local nombreHuevo = nil
+local vigilante = true
+local reactivaciones = 0
+local premiosJuego, premiosPase = false, false
+local autoInicio = false
 
 -------------------------------------------------------------------
 -- GUARDAR / CARGAR ESQUINAS
@@ -74,6 +90,7 @@ local function guardarHuevo()
         local datos = { camino = {} }
         for i, p in ipairs(camino) do datos.camino[i] = aLista(p) end
         if huevo then datos.huevo = aLista(huevo) end
+        datos.nombre = nombreHuevo
         writefile(ARCHIVO_HUEVO, HttpService:JSONEncode(datos))
     end)
 end
@@ -85,6 +102,7 @@ local function cargarHuevo()
         local datos = HttpService:JSONDecode(readfile(ARCHIVO_HUEVO))
         for i, d in ipairs(datos.camino or {}) do camino[i] = aVector(d) end
         if datos.huevo then huevo = aVector(datos.huevo) end
+        nombreHuevo = datos.nombre
     end)
 end
 
@@ -150,6 +168,8 @@ end
 local function caminarA(destino, mia)
     local humanoide, raiz = personaje()
     if not humanoide then task.wait(1) return false end
+    -- nunca cruzar medio mapa andando: eso lo resuelve el teletransporte
+    if plano(raiz.Position, destino) > 300 then return false end
     local limite = plano(raiz.Position, destino)
         / math.max(humanoide.WalkSpeed, 8) + 4
     local total, quieto = 0, 0
@@ -184,118 +204,67 @@ local function frenar()
 end
 
 -------------------------------------------------------------------
--- BOTÓN "AUTOMÁTICO" DEL HUEVO
+-- CONTROLADORES DEL JUEGO Y HUEVO
 -------------------------------------------------------------------
-local function visible(objeto)
-    local actual = objeto
-    while actual do
-        if actual:IsA("GuiObject") and not actual.Visible then return false end
-        if actual:IsA("LayerCollector") then return actual.Enabled end
-        actual = actual.Parent
+local cargados = {}
+local function delJuego(nombre)
+    if cargados[nombre] then return cargados[nombre] end
+    local ok, mod = pcall(function()
+        return require(jugador.PlayerScripts.Client.Controllers[nombre])
+    end)
+    if ok then
+        cargados[nombre] = mod
+        return mod
     end
-    return false
-end
-
-local function esTextoAuto(texto)
-    local t = texto:gsub("<[^>]->", ""):gsub("^%s+", ""):gsub("%s+$", "")
-    t = t:lower():gsub("Á", "á")
-    for _, valido in ipairs(CONFIG.textosAuto) do
-        if t == valido then return true end
-    end
-    return false
-end
-
--- Primero la ruta real del juego; si cambia, busca por el texto visible
-local RUTA_AUTO = { "MainUI", "Menus", "EggDisplayFrame", "Main",
-    "Buttons", "Auto", "Click" }
-
-local function buscarBotonAuto()
-    local actualRuta = jugador.PlayerGui
-    for _, nombre in ipairs(RUTA_AUTO) do
-        actualRuta = actualRuta and actualRuta:FindFirstChild(nombre)
-    end
-    if actualRuta and actualRuta:IsA("GuiButton") and visible(actualRuta) then
-        return actualRuta
-    end
-    for _, obj in ipairs(jugador.PlayerGui:GetDescendants()) do
-        if (obj:IsA("TextLabel") or obj:IsA("TextButton"))
-            and esTextoAuto(obj.Text) and visible(obj) then
-            local actual = obj
-            for _ = 1, 3 do
-                if not actual or actual:IsA("LayerCollector") then break end
-                if actual:IsA("GuiButton") then return actual end
-                local hijo = actual:FindFirstChildWhichIsA("GuiButton")
-                if hijo then return hijo end
-                actual = actual.Parent
-            end
-        end
-    end
+    warn("[Minions] " .. nombre .. " no disponible: " .. tostring(mod))
     return nil
 end
 
-local function conectado(senal)
-    local ok, lista = pcall(getconnections, senal)
-    return ok and #lista > 0
+local function autoAbriendo()
+    local E = delJuego("EggController")
+    local ok, v = pcall(function() return E:isAutoHatching() end)
+    return ok and v == true
 end
 
--- Pulsa UNA sola vez (pulsar dos veces lo volvería a apagar)
-local function pulsar(b)
-    if firesignal and getconnections then
-        for _, nombre in ipairs({ "Activated", "MouseButton1Click" }) do
-            if conectado(b[nombre]) then
-                firesignal(b[nombre])
-                return nombre
-            end
-        end
-        if conectado(b.MouseButton1Down) or conectado(b.MouseButton1Up) then
-            firesignal(b.MouseButton1Down)
-            task.wait(0.1)
-            firesignal(b.MouseButton1Up)
-            return "MouseButton1Down/Up"
-        end
-    end
-    -- alternativa: toque simulado en el centro del botón
-    local entrada = game:GetService("VirtualInputManager")
-    local centro = b.AbsolutePosition + b.AbsoluteSize / 2
-    local capa = b:FindFirstAncestorOfClass("ScreenGui")
-    local y = centro.Y
-    if capa and not capa.IgnoreGuiInset then
-        y = y + game:GetService("GuiService"):GetGuiInset().Y
-    end
-    entrada:SendMouseButtonEvent(centro.X, y, 0, true, game, 0)
-    task.wait(0.1)
-    entrada:SendMouseButtonEvent(centro.X, y, 0, false, game, 0)
-    return "toque simulado"
-end
-
--- Si no encuentra el botón, copia los textos visibles para depurar
-local function diagnostico()
-    local lineas = {}
-    for _, obj in ipairs(jugador.PlayerGui:GetDescendants()) do
-        if (obj:IsA("TextLabel") or obj:IsA("TextButton"))
-            and obj.Text ~= "" and visible(obj) then
-            table.insert(lineas, obj:GetFullName() .. " = " .. obj.Text)
-        end
-    end
-    local salida = table.concat(lineas, "\n")
-    if writefile then pcall(writefile, "rcu_textos.txt", salida) end
-    if setclipboard then pcall(setclipboard, salida) end
-    warn("[Minions] Textos copiados: " .. #lineas)
-end
-
+-- Igual que el botón "Automático". Si ya está abriendo, no hace nada.
 local function activarHuevo()
-    local b = buscarBotonAuto()
-    if not b then
-        warn("[Minions] No encontré el botón Automático")
+    local E = delJuego("EggController")
+    if not E then return false end
+    if autoAbriendo() then return true end
+    local actual = E:getCurrentEgg()
+    if actual == "" then
+        warn("[Minions] No estás junto a un huevo")
         return false
     end
-    local ok, metodo = pcall(pulsar, b)
-    if ok then
-        print("[Minions] Auto pulsado con " .. metodo .. ": " .. b:GetFullName())
-    else
-        warn("[Minions] Error al pulsar: " .. tostring(metodo))
+    nombreHuevo = actual
+    guardarHuevo()
+    task.spawn(function() -- openEgg no termina mientras abre
+        local ok, err = pcall(function() E:openEgg(2, true) end)
+        if not ok then warn("[Minions] openEgg: " .. tostring(err)) end
+    end)
+    task.wait(2)
+    if autoAbriendo() then
+        print("[Minions] Auto del huevo activo: " .. actual)
+        return true
     end
-    return ok
+    warn("[Minions] El juego no activó Automático")
+    return false
+end
+
+-- Teletransporte a la posición guardada del huevo
+local function volverALaZona()
+    local _, raiz = personaje()
+    if not raiz or not huevo then return false end
+    print("[Minions] Volviendo a la aldea")
+    raiz.Anchored = true
+    pcall(function() jugador:RequestStreamAroundAsync(huevo, 5) end)
+    pcall(function()
+        raiz.CFrame = CFrame.new(huevo + Vector3.new(0, 3, 0))
+    end)
+    task.wait(2) -- espera a que cargue el suelo
+    raiz.Anchored = false
+    task.wait(2)
+    return cercaDeLaZona()
 end
 
 -------------------------------------------------------------------
@@ -337,6 +306,7 @@ local function turnoHuevo(mia)
             task.wait(2)
         end
         local quedan = CONFIG.minutosHuevo * 60
+        local parado, espera, fallos = 0, 15, 0
         while sigue(mia) and quedan > 0 do
             estado = string.format("Huevo %d:%02d:%02d",
                 math.floor(quedan / 3600),
@@ -344,6 +314,31 @@ local function turnoHuevo(mia)
             pintar()
             task.wait(1)
             quedan = quedan - 1
+            -- si moriste o te sacaron de la aldea, el ciclo te devuelve
+            if not cercaDeLaZona() then break end
+            -- VIGILANTE: si lleva "espera" segundos sin abrir, reactiva
+            if not vigilante or autoAbriendo() then
+                parado, espera, fallos = 0, 15, 0
+            else
+                parado = parado + 1
+                if parado >= espera and sigue(mia) then
+                    parado = 0
+                    warn("[Minions] Vigilante: no está abriendo")
+                    local E = delJuego("EggController")
+                    if E and E:getCurrentEgg() == "" then
+                        caminarA(huevo, mia)
+                        task.wait(1)
+                    end
+                    if activarHuevo() then
+                        reactivaciones = reactivaciones + 1
+                        print("[Minions] Vigilante reactivó #" .. reactivaciones)
+                    else
+                        fallos = fallos + 1
+                        -- p. ej. sin clics: no insistir cada 15 s
+                        if fallos >= 3 then espera = 300 end
+                    end
+                end
+            end
         end
     end
     -- regresa por el mismo camino
@@ -372,10 +367,19 @@ local function alternarRecoleccion()
         while sigue(mia) do
             local ok, err = pcall(function()
                 if not cercaDeLaZona() then
-                    aviso = "Lejos de la zona"
-                    warn("[Minions] Estás lejos de la zona; detenido")
-                    recolectando = false
-                    return
+                    if not huevo then
+                        aviso = "Lejos de la zona"
+                        warn("[Minions] Estás lejos de la zona; detenido")
+                        recolectando = false
+                        return
+                    end
+                    estado = "Volviendo a la aldea"
+                    pintar()
+                    if not volverALaZona() then
+                        warn("[Minions] No pude volver; reintento en 30 s")
+                        task.wait(30)
+                        return
+                    end
                 end
                 recolectar(mia)
                 if huevo and sigue(mia) then turnoHuevo(mia) end
@@ -502,6 +506,78 @@ local function alternarAutoDelJuego()
 end
 
 -------------------------------------------------------------------
+-- PREMIOS (solo cuando el juego dice que ya están listos)
+-------------------------------------------------------------------
+local intentos = {}
+local function puedeIntentar(clave)
+    if intentos[clave] and os.clock() - intentos[clave] < 300 then
+        return false
+    end
+    intentos[clave] = os.clock()
+    return true
+end
+
+local function reclamarTiempo()
+    local Compartido = ReplicatedStorage.Shared
+    local Knit = require(ReplicatedStorage.Packages.Knit)
+    local datos = delJuego("DataController"):getData()
+    local lista = require(Compartido.List.PlaytimeRewards)
+    local reduccion = require(Compartido.Values)
+        .playtimeRewardCooldown(jugador, datos)
+    for id, premio in pairs(lista) do
+        if not (corriendo and premiosJuego) then return end
+        if premio.required * (1 - reduccion) - datos.playtimeRewardTimer <= 0
+            and not table.find(datos.claimedPlaytimeRewards, id)
+            and puedeIntentar("tiempo" .. tostring(id)) then
+            Knit.GetService("RewardService"):claimPlaytimeReward(id)
+            task.wait(2)
+            local ok = table.find(datos.claimedPlaytimeRewards, id)
+            print("[Minions] Premio de tiempo " .. tostring(id)
+                .. (ok and ": reclamado" or ": sin confirmar"))
+        end
+    end
+end
+
+local function reclamarPase()
+    local Compartido = ReplicatedStorage.Shared
+    local Knit = require(ReplicatedStorage.Packages.Knit)
+    local datos = delJuego("DataController"):getData()
+    local temporada = tostring(require(Compartido.Variables).season)
+    local niveles = require(Compartido.List["Season" .. temporada].Tiers)
+    local nivel = require(Compartido.Util).seasonUtils.getPassLevel(datos)
+    local campo = "season" .. temporada
+    for tier in pairs(niveles) do
+        for via = 1, 2 do -- 1 gratis, 2 premium
+            if not (corriendo and premiosPase) then return end
+            local clave = tostring(via) .. tostring(tier)
+            if tier <= nivel and (via == 1 or datos[campo .. "PassPremium"])
+                and not datos[campo .. "PassClaimed"][clave]
+                and puedeIntentar("pase" .. clave) then
+                Knit.GetService("SeasonService"):claimTier(tier, via)
+                task.wait(2)
+                local ok = datos[campo .. "PassClaimed"][clave]
+                print("[Minions] Pase nivel " .. tostring(tier) .. " vía "
+                    .. via .. (ok and ": reclamado" or ": sin confirmar"))
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    while corriendo do
+        if premiosJuego then
+            local ok, err = pcall(reclamarTiempo)
+            if not ok then warn("[Minions] Premios: " .. tostring(err)) end
+        end
+        if premiosPase then
+            local ok, err = pcall(reclamarPase)
+            if not ok then warn("[Minions] Pase: " .. tostring(err)) end
+        end
+        task.wait(30)
+    end
+end)
+
+-------------------------------------------------------------------
 -- GUARDAR / CARGAR AJUSTES
 -------------------------------------------------------------------
 local ARCHIVO_AJUSTES = "rcu_ajustes_" .. tostring(game.PlaceId) .. ".json"
@@ -514,6 +590,10 @@ local function guardarAjustes()
             minutosHuevo = CONFIG.minutosHuevo,
             autoclick = autoclick,
             antiAFK = antiAFK,
+            vigilante = vigilante,
+            premiosJuego = premiosJuego,
+            premiosPase = premiosPase,
+            autoInicio = autoInicio,
         }))
     end)
 end
@@ -526,6 +606,10 @@ local function cargarAjustes()
         CONFIG.separacion = tonumber(d.separacion) or CONFIG.separacion
         CONFIG.minutosHuevo = tonumber(d.minutosHuevo) or CONFIG.minutosHuevo
         if d.antiAFK ~= nil then antiAFK = d.antiAFK end
+        if d.vigilante ~= nil then vigilante = d.vigilante end
+        premiosJuego = d.premiosJuego == true
+        premiosPase = d.premiosPase == true
+        autoInicio = d.autoInicio == true
         if d.autoclick and not autoclick then alternarAutoclick() end
     end)
 end
@@ -789,7 +873,13 @@ boton(pHuevo, function()
     return huevo and "Huevo marcado (tocar: remarcar)" or "Marcar huevo aquí"
 end, function()
     local p = posicionActual()
-    if p then huevo = p guardarHuevo() end
+    if p then
+        huevo = p
+        local E = delJuego("EggController")
+        local actual = E and E:getCurrentEgg()
+        if actual and actual ~= "" then nombreHuevo = actual end
+        guardarHuevo()
+    end
 end)
 boton(pHuevo, function() return "Punto de paso (" .. #camino .. ")" end,
     function()
@@ -804,14 +894,15 @@ end, function()
     CONFIG.minutosHuevo = siguienteValor({ 10, 30, 60, 120, 180 },
         CONFIG.minutosHuevo)
 end)
-boton(pHuevo, "Probar botón Automático", function()
-    task.spawn(function()
-        if not activarHuevo() then diagnostico() end
-    end)
+interruptor(pHuevo, function()
+    return "Vigilante (" .. reactivaciones .. ")"
+end, function() return vigilante end, function() vigilante = not vigilante end)
+boton(pHuevo, "Probar Auto del huevo", function()
+    task.spawn(activarHuevo)
 end)
 boton(pHuevo, "Borrar huevo y camino", function()
     if recolectando then alternarRecoleccion() end
-    camino, huevo = {}, nil
+    camino, huevo, nombreHuevo = {}, nil, nil
     guardarHuevo()
 end)
 
@@ -824,10 +915,19 @@ end, function() return autoclick end, alternarAutoclick)
 interruptor(pClic, "Auto del juego", autoDelJuegoEncendido,
     alternarAutoDelJuego)
 
+-- PREMIOS
+local pPremios = pagina("Premios", 4)
+interruptor(pPremios, "Tiempo jugado", function() return premiosJuego end,
+    function() premiosJuego = not premiosJuego end)
+interruptor(pPremios, "Pase de season", function() return premiosPase end,
+    function() premiosPase = not premiosPase end)
+
 -- AJUSTES
-local ajustes = pagina("Ajustes", 4)
+local ajustes = pagina("Ajustes", 5)
 interruptor(ajustes, function() return "Anti-AFK (" .. avisosAFK .. ")" end,
     function() return antiAFK end, function() antiAFK = not antiAFK end)
+interruptor(ajustes, "Iniciar al entrar", function() return autoInicio end,
+    function() autoInicio = not autoInicio end)
 
 local function detener()
     corriendo = false
@@ -858,4 +958,27 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v0.6 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v0.7 cargado. Esquinas guardadas: " .. #esquinas)
+
+-- ARRANQUE AUTOMÁTICO: 15 s de margen para cancelarlo
+if autoInicio then
+    if #esquinas < 4 or not huevo then
+        warn("[Minions] Auto-inicio: faltan esquinas o huevo")
+    else
+        task.spawn(function()
+            for s = 15, 1, -1 do
+                if not (corriendo and autoInicio) or recolectando then
+                    aviso = "Detenido"
+                    pintar()
+                    return
+                end
+                aviso = "Auto-inicio en " .. s .. " s"
+                pintar()
+                task.wait(1)
+            end
+            volverALaZona()
+            if corriendo and not recolectando then alternarRecoleccion() end
+            pintar()
+        end)
+    end
+end
