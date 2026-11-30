@@ -1,5 +1,5 @@
 --[[
-    RCU Minions v0.7
+    RCU Minions v0.9
     Recolectar + huevo con vigilante + premios + autoclick + Anti-AFK
     No compra y no toca "Pick Up".
     Usa los controladores del propio juego (huevo, clic, datos).
@@ -58,6 +58,10 @@ local vigilante = true
 local reactivaciones = 0
 local premiosJuego, premiosPase = false, false
 local autoInicio = false
+local ahorro = false
+local avisosDiscord = false
+local webhook = ""
+local inicioScript = os.time()
 
 -------------------------------------------------------------------
 -- GUARDAR / CARGAR ESQUINAS
@@ -204,6 +208,87 @@ local function frenar()
 end
 
 -------------------------------------------------------------------
+-- AVISOS A DISCORD
+-------------------------------------------------------------------
+local ARCHIVO_WEBHOOK = "rcu_webhook.txt"
+local ultimoAviso = 0
+
+local function webhookValido(url)
+    return url:match("^https://discord%.com/api/webhooks/") ~= nil
+        or url:match("^https://discordapp%.com/api/webhooks/") ~= nil
+end
+
+local function resumen()
+    local s = os.time() - inicioScript
+    return string.format("%dh %dm | vueltas %d | vigilante %d",
+        math.floor(s / 3600), math.floor(s % 3600 / 60),
+        vueltas, reactivaciones)
+end
+
+local function avisar(texto, forzar)
+    if not (avisosDiscord or forzar) or not webhookValido(webhook) then
+        return
+    end
+    if not forzar and os.time() - ultimoAviso < 10 then return end
+    ultimoAviso = os.time()
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local enviar = request or http_request
+                or (syn and syn.request)
+            if not enviar then error("el ejecutor no tiene request") end
+            local r = enviar({
+                Url = webhook,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = HttpService:JSONEncode({ content = "[Minions] " .. texto }),
+            })
+            print("[Minions] Discord respondió " .. tostring(r.StatusCode))
+        end)
+        if not ok then warn("[Minions] Discord: " .. tostring(err)) end
+    end)
+end
+
+pcall(function()
+    if isfile and isfile(ARCHIVO_WEBHOOK) then
+        webhook = readfile(ARCHIVO_WEBHOOK)
+    end
+end)
+
+-- Resumen cada hora
+task.spawn(function()
+    local segundos = 0
+    while corriendo do
+        task.wait(1)
+        segundos = segundos + 1
+        if segundos >= 3600 then
+            segundos = 0
+            avisar("Sigo activo: " .. resumen())
+        end
+    end
+end)
+
+-- Aviso si Roblox muestra un error de desconexión
+pcall(function()
+    local guis = game:GetService("GuiService")
+    table.insert(conexiones, guis.ErrorMessageChanged:Connect(function(m)
+        if m and m ~= "" then avisar("Error o desconexión: " .. m) end
+    end))
+end)
+
+-------------------------------------------------------------------
+-- MODO AHORRO
+-------------------------------------------------------------------
+local Lighting = game:GetService("Lighting")
+local sombrasOriginales = Lighting.GlobalShadows
+
+local function aplicarAhorro()
+    pcall(function()
+        Lighting.GlobalShadows = (not ahorro) and sombrasOriginales
+    end)
+    if setfpscap then pcall(setfpscap, ahorro and 30 or 60) end
+end
+
+-------------------------------------------------------------------
 -- CONTROLADORES DEL JUEGO Y HUEVO
 -------------------------------------------------------------------
 local cargados = {}
@@ -256,6 +341,7 @@ local function volverALaZona()
     local _, raiz = personaje()
     if not raiz or not huevo then return false end
     print("[Minions] Volviendo a la aldea")
+    avisar("Volviendo a la aldea")
     raiz.Anchored = true
     pcall(function() jugador:RequestStreamAroundAsync(huevo, 5) end)
     pcall(function()
@@ -332,10 +418,14 @@ local function turnoHuevo(mia)
                     if activarHuevo() then
                         reactivaciones = reactivaciones + 1
                         print("[Minions] Vigilante reactivó #" .. reactivaciones)
+                        avisar("El vigilante reactivó el huevo")
                     else
                         fallos = fallos + 1
                         -- p. ej. sin clics: no insistir cada 15 s
-                        if fallos >= 3 then espera = 300 end
+                        if fallos >= 3 then
+                            espera = 300
+                            avisar("OJO: no logro reactivar el huevo")
+                        end
                     end
                 end
             end
@@ -517,6 +607,22 @@ local function puedeIntentar(clave)
     return true
 end
 
+-- Knit devuelve una promesa: espera y muestra lo que contestó el servidor
+local function respuesta(r)
+    if type(r) == "table" and r.await then
+        local res = table.pack(r:await())
+        local partes = {}
+        for i = 1, res.n do partes[i] = tostring(res[i]) end
+        return table.concat(partes, ", ")
+    end
+    return tostring(r)
+end
+
+-- Vuelve a pedir los datos: la copia anterior podría estar vieja
+local function datosNuevos()
+    return delJuego("DataController"):getData()
+end
+
 local function reclamarTiempo()
     local Compartido = ReplicatedStorage.Shared
     local Knit = require(ReplicatedStorage.Packages.Knit)
@@ -529,11 +635,13 @@ local function reclamarTiempo()
         if premio.required * (1 - reduccion) - datos.playtimeRewardTimer <= 0
             and not table.find(datos.claimedPlaytimeRewards, id)
             and puedeIntentar("tiempo" .. tostring(id)) then
-            Knit.GetService("RewardService"):claimPlaytimeReward(id)
-            task.wait(2)
-            local ok = table.find(datos.claimedPlaytimeRewards, id)
+            local r = respuesta(
+                Knit.GetService("RewardService"):claimPlaytimeReward(id))
+            task.wait(3)
+            local ok = table.find(datosNuevos().claimedPlaytimeRewards, id)
             print("[Minions] Premio de tiempo " .. tostring(id)
-                .. (ok and ": reclamado" or ": sin confirmar"))
+                .. (ok and ": reclamado" or ": sin confirmar")
+                .. " | servidor: " .. r)
         end
     end
 end
@@ -546,6 +654,7 @@ local function reclamarPase()
     local niveles = require(Compartido.List["Season" .. temporada].Tiers)
     local nivel = require(Compartido.Util).seasonUtils.getPassLevel(datos)
     local campo = "season" .. temporada
+    local fallidos = 0
     for tier in pairs(niveles) do
         for via = 1, 2 do -- 1 gratis, 2 premium
             if not (corriendo and premiosPase) then return end
@@ -553,11 +662,16 @@ local function reclamarPase()
             if tier <= nivel and (via == 1 or datos[campo .. "PassPremium"])
                 and not datos[campo .. "PassClaimed"][clave]
                 and puedeIntentar("pase" .. clave) then
-                Knit.GetService("SeasonService"):claimTier(tier, via)
-                task.wait(2)
-                local ok = datos[campo .. "PassClaimed"][clave]
+                local r = respuesta(
+                    Knit.GetService("SeasonService"):claimTier(tier, via))
+                task.wait(3)
+                local ok = datosNuevos()[campo .. "PassClaimed"][clave]
                 print("[Minions] Pase nivel " .. tostring(tier) .. " vía "
-                    .. via .. (ok and ": reclamado" or ": sin confirmar"))
+                    .. via .. (ok and ": reclamado" or ": sin confirmar")
+                    .. " | servidor: " .. r)
+                -- si el servidor no acepta, no insistir con todos
+                fallidos = ok and 0 or fallidos + 1
+                if fallidos >= 3 then return end
             end
         end
     end
@@ -594,6 +708,8 @@ local function guardarAjustes()
             premiosJuego = premiosJuego,
             premiosPase = premiosPase,
             autoInicio = autoInicio,
+            ahorro = ahorro,
+            avisosDiscord = avisosDiscord,
         }))
     end)
 end
@@ -610,6 +726,9 @@ local function cargarAjustes()
         premiosJuego = d.premiosJuego == true
         premiosPase = d.premiosPase == true
         autoInicio = d.autoInicio == true
+        ahorro = d.ahorro == true
+        avisosDiscord = d.avisosDiscord == true
+        if ahorro then aplicarAhorro() end
         if d.autoclick and not autoclick then alternarAutoclick() end
     end)
 end
@@ -623,7 +742,7 @@ local ACENTO = Color3.fromRGB(88, 130, 255)
 local VERDE = Color3.fromRGB(46, 170, 96)
 local GRIS = Color3.fromRGB(70, 73, 88)
 local TEXTO = Color3.fromRGB(238, 240, 248)
-local ANCHO, ALTO = 300, 226
+local ANCHO, ALTO = 300, 262
 local ARCHIVO_UI = "rcu_ui_" .. tostring(game.PlaceId) .. ".json"
 
 local gui = Instance.new("ScreenGui")
@@ -922,15 +1041,58 @@ interruptor(pPremios, "Tiempo jugado", function() return premiosJuego end,
 interruptor(pPremios, "Pase de season", function() return premiosPase end,
     function() premiosPase = not premiosPase end)
 
+-- AVISOS
+local pAvisos = pagina("Avisos", 5)
+local caja = fila(pAvisos, "TextBox")
+caja.ClearTextOnFocus = false
+caja.Text = ""
+local function textoCaja()
+    -- nunca muestra el enlace guardado, por si compartes capturas
+    caja.PlaceholderText = webhookValido(webhook)
+        and "Webhook guardado" or "Pega aquí el webhook"
+end
+table.insert(refrescos, textoCaja)
+conectar(caja.FocusLost, function()
+    local url = caja.Text:gsub("%s", "")
+    caja.Text = ""
+    if url == "" then return end
+    if webhookValido(url) then
+        webhook = url
+        if writefile then pcall(writefile, ARCHIVO_WEBHOOK, url) end
+    else
+        warn("[Minions] Eso no es un webhook de Discord")
+    end
+    pintar()
+end)
+interruptor(pAvisos, "Avisos Discord", function() return avisosDiscord end,
+    function() avisosDiscord = not avisosDiscord end)
+boton(pAvisos, "Enviar prueba", function()
+    avisar("Prueba correcta. " .. resumen(), true)
+end)
+boton(pAvisos, "Borrar webhook", function()
+    webhook = ""
+    if writefile then pcall(writefile, ARCHIVO_WEBHOOK, "") end
+end)
+
 -- AJUSTES
-local ajustes = pagina("Ajustes", 5)
-interruptor(ajustes, function() return "Anti-AFK (" .. avisosAFK .. ")" end,
+local ajustes = pagina("Ajustes", 6)
+interruptor(ajustes, "Anti-AFK",
     function() return antiAFK end, function() antiAFK = not antiAFK end)
 interruptor(ajustes, "Iniciar al entrar", function() return autoInicio end,
     function() autoInicio = not autoInicio end)
+interruptor(ajustes, "Modo ahorro", function() return ahorro end, function()
+    ahorro = not ahorro
+    aplicarAhorro()
+end)
+local hoja = fila(ajustes, "TextLabel")
+table.insert(refrescos, function() hoja.Text = resumen() end)
 
 local function detener()
     corriendo = false
+    if ahorro then
+        ahorro = false
+        aplicarAhorro()
+    end
     if recolectando then
         recolectando = false
         frenar()
@@ -958,7 +1120,7 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v0.7 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v0.9 cargado. Esquinas guardadas: " .. #esquinas)
 
 -- ARRANQUE AUTOMÁTICO: 15 s de margen para cancelarlo
 if autoInicio then
