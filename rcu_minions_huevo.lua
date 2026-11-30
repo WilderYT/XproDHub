@@ -1,5 +1,5 @@
 --[[
-    RCU Minions v0.2 - recolectar + huevo automático + Anti-AFK
+    RCU Minions v0.3 - recolectar + huevo automático + Anti-AFK
     No usa remotes, no compra nada y no toca "Pick Up".
     Ciclo: camina en zigzag por la granja -> va al huevo -> pulsa el botón
     "Automático" del juego -> espera X minutos -> repite.
@@ -19,6 +19,7 @@ local CONFIG = {
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
+local UserInput = game:GetService("UserInputService")
 local jugador = Players.LocalPlayer
 
 local entorno = (getgenv and getgenv()) or _G
@@ -34,7 +35,8 @@ local vueltas = 0
 local esquinas = {}
 local conexiones = {}
 local ARCHIVO = "rcu_minions_" .. tostring(game.PlaceId) .. ".json"
-local botonRecolectar, botonEsquina, botonAFK, botonPaso, botonHuevo
+local refrescos = {} -- funciones que actualizan la interfaz
+local aviso = "Detenido"
 local camino = {} -- puntos de paso desde la granja hasta el huevo
 local huevo = nil
 local estado = "OFF"
@@ -202,8 +204,18 @@ local function esTextoAuto(texto)
     return false
 end
 
--- Busca el texto visible y sube hasta el botón que lo contiene
+-- Primero la ruta real del juego; si cambia, busca por el texto visible
+local RUTA_AUTO = { "MainUI", "Menus", "EggDisplayFrame", "Main",
+    "Buttons", "Auto", "Click" }
+
 local function buscarBotonAuto()
+    local actualRuta = jugador.PlayerGui
+    for _, nombre in ipairs(RUTA_AUTO) do
+        actualRuta = actualRuta and actualRuta:FindFirstChild(nombre)
+    end
+    if actualRuta and actualRuta:IsA("GuiButton") and visible(actualRuta) then
+        return actualRuta
+    end
     for _, obj in ipairs(jugador.PlayerGui:GetDescendants()) do
         if (obj:IsA("TextLabel") or obj:IsA("TextButton"))
             and esTextoAuto(obj.Text) and visible(obj) then
@@ -289,16 +301,7 @@ end
 -- CICLO
 -------------------------------------------------------------------
 local function pintar()
-    if not botonRecolectar then return end
-    botonRecolectar.Text = recolectando and estado or "Iniciar: OFF"
-    botonRecolectar.BackgroundColor3 = recolectando
-        and Color3.fromRGB(40, 130, 70) or Color3.fromRGB(55, 55, 65)
-    botonEsquina.Text = #esquinas < 4
-        and ("Esquina " .. (#esquinas + 1) .. "/4") or "Esquinas 4/4"
-    botonPaso.Text = "Punto paso (" .. #camino .. ")"
-    botonHuevo.Text = huevo and "Huevo: marcado" or "Marcar huevo"
-    botonAFK.Text = "Anti-AFK " .. (antiAFK and "ON" or "OFF")
-        .. " (" .. avisosAFK .. ")"
+    for _, actualizar in ipairs(refrescos) do pcall(actualizar) end
 end
 
 local function recolectar(mia)
@@ -355,16 +358,19 @@ local function alternarRecoleccion()
         return
     end
     if #esquinas < 4 then
-        warn("[Minions] Faltan esquinas: " .. #esquinas .. "/4")
+        aviso = "Faltan esquinas: " .. #esquinas .. "/4"
+        warn("[Minions] " .. aviso)
         return
     end
     recolectando = true
+    estado, aviso = "Empezando", "Detenido"
     generacion = generacion + 1
     local mia = generacion
     task.spawn(function()
         while sigue(mia) do
             local ok, err = pcall(function()
                 if not cercaDeLaZona() then
+                    aviso = "Lejos de la zona"
                     warn("[Minions] Estás lejos de la zona; detenido")
                     recolectando = false
                     return
@@ -417,119 +423,358 @@ task.spawn(function()
 end)
 
 -------------------------------------------------------------------
--- PANEL TÁCTIL
+-- DIAGNÓSTICO DE CLIC (solo lee, no dispara nada)
 -------------------------------------------------------------------
+local function diagnosticoClic()
+    local lineas = { "--- CONTROLADORES ---" }
+    local function anotar(t) table.insert(lineas, t) end
+
+    pcall(function()
+        local carpeta = jugador.PlayerScripts.Client.Controllers
+        for _, m in ipairs(carpeta:GetDescendants()) do
+            if m:IsA("ModuleScript") then
+                anotar(m:GetFullName())
+                local n = m.Name:lower()
+                if n:find("click") or n:find("tap") then
+                    local ok, mod = pcall(require, m)
+                    if ok and type(mod) == "table" then
+                        for k, v in pairs(mod) do
+                            anotar("    ." .. tostring(k) .. " : " .. type(v))
+                        end
+                    else
+                        anotar("    require falló: " .. tostring(mod))
+                    end
+                    if decompile then
+                        local bien, codigo = pcall(decompile, m)
+                        if bien then
+                            anotar(tostring(codigo):sub(1, 12000))
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    anotar("--- BOTONES VISIBLES ---")
+    pcall(function()
+        for _, b in ipairs(jugador.PlayerGui.MainUI:GetDescendants()) do
+            if b:IsA("GuiButton") and visible(b) then
+                local senales = {}
+                if getconnections then
+                    for _, s in ipairs({ "Activated", "MouseButton1Click",
+                        "MouseButton1Down", "MouseButton1Up" }) do
+                        if conectado(b[s]) then table.insert(senales, s) end
+                    end
+                end
+                anotar(string.format("%s | pos %d,%d | %s", b:GetFullName(),
+                    b.AbsolutePosition.X, b.AbsolutePosition.Y,
+                    table.concat(senales, ",")))
+            end
+        end
+    end)
+
+    local salida = table.concat(lineas, "\n")
+    if writefile then pcall(writefile, "rcu_clic.txt", salida) end
+    if setclipboard then pcall(setclipboard, salida) end
+    warn("[Minions] Diagnóstico de clic listo: " .. #lineas .. " líneas")
+end
+
+-------------------------------------------------------------------
+-- INTERFAZ (ventana arrastrable con pestañas)
+-------------------------------------------------------------------
+local FONDO = Color3.fromRGB(18, 19, 26)
+local PANEL = Color3.fromRGB(30, 32, 43)
+local ACENTO = Color3.fromRGB(88, 130, 255)
+local VERDE = Color3.fromRGB(46, 170, 96)
+local GRIS = Color3.fromRGB(70, 73, 88)
+local TEXTO = Color3.fromRGB(238, 240, 248)
+local ANCHO, ALTO = 300, 226
+local ARCHIVO_UI = "rcu_ui_" .. tostring(game.PlaceId) .. ".json"
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "RCU_Minions"
 gui.ResetOnSpawn = false
+gui.DisplayOrder = 50
 
-local marco = Instance.new("Frame")
-marco.Size = UDim2.new(0, 264, 0, 214)
-marco.Position = UDim2.new(0.6, 0, 0.14, 0)
-marco.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-marco.BorderSizePixel = 0
-marco.Parent = gui
+local function crear(clase, padre, props)
+    local o = Instance.new(clase)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = padre
+    return o
+end
 
-local orden = Instance.new("UIGridLayout")
-orden.CellSize = UDim2.new(0, 130, 0, 32)
-orden.CellPadding = UDim2.new(0, 4, 0, 4)
-orden.SortOrder = Enum.SortOrder.LayoutOrder
-orden.Parent = marco
+local function redondear(o, r)
+    crear("UICorner", o, { CornerRadius = UDim.new(0, r or 8) })
+end
 
-local contador = 0
-local function boton(texto, alTocar)
-    contador = contador + 1
-    local b = Instance.new("TextButton")
-    b.LayoutOrder = contador
-    b.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.TextSize = 13
-    b.Text = texto
-    b.Parent = marco
-    table.insert(conexiones, b.Activated:Connect(function()
-        local ok, err = pcall(alTocar, b)
+local function conectar(senal, f)
+    table.insert(conexiones, senal:Connect(f))
+end
+
+local posicion = { x = 220, y = 60 }
+pcall(function()
+    if isfile and isfile(ARCHIVO_UI) then
+        local d = HttpService:JSONDecode(readfile(ARCHIVO_UI))
+        posicion.x, posicion.y = d.x, d.y
+    end
+end)
+
+local ventana = crear("Frame", gui, {
+    Size = UDim2.fromOffset(ANCHO, ALTO),
+    Position = UDim2.fromOffset(posicion.x, posicion.y),
+    BackgroundColor3 = FONDO, BorderSizePixel = 0, Active = true,
+})
+redondear(ventana, 10)
+
+local burbuja = crear("TextLabel", gui, {
+    Size = UDim2.fromOffset(46, 46),
+    Position = UDim2.fromOffset(posicion.x, posicion.y),
+    BackgroundColor3 = ACENTO, TextColor3 = TEXTO, TextSize = 16,
+    Font = Enum.Font.GothamBold, Text = "MH",
+    Active = true, Visible = false,
+})
+redondear(burbuja, 23)
+
+-- Arrastre con el dedo. Si no se movió, cuenta como toque.
+local function arrastrable(asa, objetivo, alTocar)
+    local entrada, inicio, origen, movido
+    conectar(asa.InputBegan, function(i)
+        if entrada then return end
+        if i.UserInputType == Enum.UserInputType.Touch
+            or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            entrada, inicio, origen = i, i.Position, objetivo.Position
+            movido = false
+        end
+    end)
+    conectar(UserInput.InputChanged, function(i)
+        if not entrada then return end
+        if i ~= entrada
+            and i.UserInputType ~= Enum.UserInputType.MouseMovement then
+            return
+        end
+        local dx = i.Position.X - inicio.X
+        local dy = i.Position.Y - inicio.Y
+        if math.abs(dx) + math.abs(dy) > 8 then movido = true end
+        if not movido then return end
+        local pantalla = gui.AbsoluteSize
+        local x = math.clamp(origen.X.Offset + dx, 0,
+            math.max(0, pantalla.X - 60))
+        local y = math.clamp(origen.Y.Offset + dy, 0,
+            math.max(0, pantalla.Y - 40))
+        objetivo.Position = UDim2.fromOffset(x, y)
+        posicion.x, posicion.y = x, y
+    end)
+    conectar(UserInput.InputEnded, function(i)
+        if not entrada then return end
+        if i ~= entrada
+            and i.UserInputType ~= Enum.UserInputType.MouseButton1 then
+            return
+        end
+        entrada = nil
+        if movido then
+            if writefile then
+                pcall(function()
+                    writefile(ARCHIVO_UI, HttpService:JSONEncode(posicion))
+                end)
+            end
+        elseif alTocar then
+            alTocar()
+        end
+    end)
+end
+
+local barra = crear("TextLabel", ventana, {
+    Size = UDim2.new(1, -40, 0, 34), Position = UDim2.fromOffset(12, 0),
+    BackgroundTransparency = 1, TextColor3 = TEXTO, TextSize = 15,
+    Font = Enum.Font.GothamBold, Text = "Minions Hub",
+    TextXAlignment = Enum.TextXAlignment.Left, Active = true,
+})
+local cerrarVista = crear("TextButton", ventana, {
+    Size = UDim2.fromOffset(32, 28), Position = UDim2.new(1, -36, 0, 3),
+    BackgroundColor3 = PANEL, TextColor3 = TEXTO, TextSize = 18,
+    Font = Enum.Font.GothamBold, Text = "-",
+})
+redondear(cerrarVista, 6)
+
+conectar(cerrarVista.Activated, function()
+    ventana.Visible = false
+    burbuja.Position = UDim2.fromOffset(posicion.x, posicion.y)
+    burbuja.Visible = true
+end)
+arrastrable(barra, ventana)
+arrastrable(burbuja, burbuja, function()
+    burbuja.Visible = false
+    ventana.Position = UDim2.fromOffset(posicion.x, posicion.y)
+    ventana.Visible = true
+end)
+
+local paginas, pestanas = {}, {}
+local function mostrar(nombre)
+    for n, p in pairs(paginas) do
+        p.Visible = (n == nombre)
+        pestanas[n].BackgroundColor3 = (n == nombre) and ACENTO or PANEL
+    end
+end
+
+local function pagina(nombre, indice)
+    local t = crear("TextButton", ventana, {
+        Size = UDim2.fromOffset(74, 32),
+        Position = UDim2.fromOffset(8, 38 + (indice - 1) * 36),
+        BackgroundColor3 = PANEL, TextColor3 = TEXTO, TextSize = 13,
+        Font = Enum.Font.GothamMedium, Text = nombre,
+    })
+    redondear(t, 6)
+    local p = crear("ScrollingFrame", ventana, {
+        Size = UDim2.new(1, -96, 1, -46),
+        Position = UDim2.fromOffset(88, 38),
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 3, CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+    })
+    crear("UIListLayout", p, {
+        Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder,
+    })
+    paginas[nombre], pestanas[nombre] = p, t
+    conectar(t.Activated, function() mostrar(nombre) end)
+    return p
+end
+
+local orden = 0
+local function fila(padre, clase)
+    orden = orden + 1
+    local o = crear(clase, padre, {
+        Size = UDim2.new(1, -6, 0, 32), LayoutOrder = orden,
+        BackgroundColor3 = PANEL, TextColor3 = TEXTO, TextSize = 13,
+        Font = Enum.Font.GothamMedium, TextWrapped = true,
+    })
+    redondear(o, 6)
+    return o
+end
+
+local function boton(padre, texto, alTocar)
+    local b = fila(padre, "TextButton")
+    local function actualizar()
+        b.Text = type(texto) == "function" and texto() or texto
+    end
+    table.insert(refrescos, actualizar)
+    conectar(b.Activated, function()
+        local ok, err = pcall(alTocar)
         if not ok then warn("[Minions] " .. tostring(err)) end
         pintar()
-    end))
+    end)
     return b
 end
 
-botonRecolectar = boton("Iniciar", alternarRecoleccion)
+local function interruptor(padre, texto, leer, alternar)
+    local b = boton(padre, function()
+        local t = type(texto) == "function" and texto() or texto
+        return "  " .. t
+    end, alternar)
+    b.TextXAlignment = Enum.TextXAlignment.Left
+    local pista = crear("Frame", b, {
+        Size = UDim2.fromOffset(34, 18), Position = UDim2.new(1, -42, 0.5, -9),
+        BackgroundColor3 = GRIS, BorderSizePixel = 0,
+    })
+    redondear(pista, 9)
+    local punto = crear("Frame", pista, {
+        Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(2, 2),
+        BackgroundColor3 = TEXTO, BorderSizePixel = 0,
+    })
+    redondear(punto, 7)
+    table.insert(refrescos, function()
+        pista.BackgroundColor3 = leer() and VERDE or GRIS
+        punto.Position = UDim2.fromOffset(leer() and 18 or 2, 2)
+    end)
+end
 
-botonEsquina = boton("Marcar esquina", function()
-    if #esquinas >= 4 then return end
-    local _, raiz = personaje()
-    if not raiz then return end
-    table.insert(esquinas, raiz.Position)
-    guardar()
-    print("[Minions] Esquina " .. #esquinas .. " marcada")
-end)
-
-boton("Borrar esquinas", function()
-    if recolectando then alternarRecoleccion() end
-    esquinas = {}
-    guardar()
-end)
-
-local opciones = { 3, 4, 6, 8, 10 }
-boton("Separación: " .. CONFIG.separacion, function(b)
-    local siguiente = opciones[1]
-    for _, v in ipairs(opciones) do
-        if v > CONFIG.separacion then siguiente = v break end
+local function siguienteValor(lista, actual)
+    for _, v in ipairs(lista) do
+        if v > actual then return v end
     end
-    CONFIG.separacion = siguiente
-    b.Text = "Separación: " .. siguiente
-end)
+    return lista[1]
+end
 
 local function posicionActual()
     local _, raiz = personaje()
     return raiz and raiz.Position
 end
 
-botonPaso = boton("Punto paso", function()
+-- GRANJA
+local granja = pagina("Granja", 1)
+local info = fila(granja, "TextLabel")
+table.insert(refrescos, function()
+    info.Text = recolectando and estado or aviso
+end)
+interruptor(granja, "Iniciar ciclo",
+    function() return recolectando end, alternarRecoleccion)
+boton(granja, function()
+    return #esquinas < 4 and ("Marcar esquina " .. (#esquinas + 1) .. "/4")
+        or "Esquinas listas 4/4"
+end, function()
+    if #esquinas >= 4 then return end
     local p = posicionActual()
     if p then
-        table.insert(camino, p)
-        guardarHuevo()
+        table.insert(esquinas, p)
+        guardar()
+        aviso = "Esquinas " .. #esquinas .. "/4"
     end
 end)
+boton(granja, function() return "Separación: " .. CONFIG.separacion end,
+    function()
+        CONFIG.separacion = siguienteValor({ 3, 4, 6, 8, 10 },
+            CONFIG.separacion)
+    end)
+boton(granja, "Borrar esquinas", function()
+    if recolectando then alternarRecoleccion() end
+    esquinas = {}
+    guardar()
+    aviso = "Esquinas borradas"
+end)
 
-botonHuevo = boton("Marcar huevo", function()
+-- HUEVO
+local pHuevo = pagina("Huevo", 2)
+boton(pHuevo, function()
+    return huevo and "Huevo marcado (tocar: remarcar)" or "Marcar huevo aquí"
+end, function()
     local p = posicionActual()
-    if p then
-        huevo = p
-        guardarHuevo()
-        print("[Minions] Huevo marcado")
-    end
+    if p then huevo = p guardarHuevo() end
 end)
-
-boton("Borrar huevo", function()
+boton(pHuevo, function() return "Punto de paso (" .. #camino .. ")" end,
+    function()
+        local p = posicionActual()
+        if p then table.insert(camino, p) guardarHuevo() end
+    end)
+boton(pHuevo, function()
+    return "Tiempo en huevo: " .. CONFIG.minutosHuevo .. " min"
+end, function()
+    CONFIG.minutosHuevo = siguienteValor({ 2, 5, 10, 15 },
+        CONFIG.minutosHuevo)
+end)
+boton(pHuevo, "Probar botón Automático", function()
+    task.spawn(function()
+        if not activarHuevo() then diagnostico() end
+    end)
+end)
+boton(pHuevo, "Borrar huevo y camino", function()
     if recolectando then alternarRecoleccion() end
     camino, huevo = {}, nil
     guardarHuevo()
 end)
 
-boton("Probar Auto", function()
-    task.spawn(function()
-        if not activarHuevo() then diagnostico() end
-    end)
+-- CLIC
+local pClic = pagina("Clic", 3)
+local nota = fila(pClic, "TextLabel")
+nota.Size = UDim2.new(1, -6, 0, 62)
+nota.Text = "Autoclick aún no incluido. Toca el botón y envía el resultado."
+boton(pClic, "Diagnóstico de clic", function()
+    task.spawn(diagnosticoClic)
 end)
 
-local tiempos = { 2, 5, 10, 15 }
-boton("En huevo: " .. CONFIG.minutosHuevo .. " min", function(b)
-    local siguiente = tiempos[1]
-    for _, v in ipairs(tiempos) do
-        if v > CONFIG.minutosHuevo then siguiente = v break end
-    end
-    CONFIG.minutosHuevo = siguiente
-    b.Text = "En huevo: " .. siguiente .. " min"
-end)
+-- AJUSTES
+local ajustes = pagina("Ajustes", 4)
+interruptor(ajustes, function() return "Anti-AFK (" .. avisosAFK .. ")" end,
+    function() return antiAFK end, function() antiAFK = not antiAFK end)
 
-botonAFK = boton("Anti-AFK", function()
-    antiAFK = not antiAFK
-end)
-
-local mini
 local function detener()
     corriendo = false
     if recolectando then
@@ -543,22 +788,11 @@ local function detener()
     entorno.RCU_Detener = nil
 end
 entorno.RCU_Detener = detener
-
-boton("CERRAR", detener)
-
-mini = Instance.new("TextButton")
-mini.Size = UDim2.new(0, 70, 0, 28)
-mini.Position = UDim2.new(0.6, 0, 0.14, -32)
-mini.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-mini.TextColor3 = Color3.new(1, 1, 1)
-mini.Text = "Minions"
-mini.Parent = gui
-table.insert(conexiones, mini.Activated:Connect(function()
-    marco.Visible = not marco.Visible
-end))
+boton(ajustes, "Cerrar script", detener)
 
 cargar()
 cargarHuevo()
+mostrar("Granja")
 pintar()
 
 local okGui = pcall(function()
@@ -568,4 +802,4 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] Cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v0.3 cargado. Esquinas guardadas: " .. #esquinas)
