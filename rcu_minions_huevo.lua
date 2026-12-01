@@ -1,8 +1,9 @@
 --[[
-    RCU Minions v11
+    RCU Minions v12
     Recolectar + huevo con vigilante + premios + autoclick + Anti-AFK
     + mercado, aventuras, barriles y evolución. No toca "Pick Up".
     v11: plantar minions solo (pestaña Plantar) + diagnóstico de materiales.
+    v12: recoger minions puestos (pickUpMinion, con confirmación) + prioridad de tipos.
     Usa los controladores del propio juego (huevo, clic, datos).
     Con "Iniciar solo al entrar" puede ir en la carpeta autoexec de Delta.
 ]]
@@ -1043,6 +1044,15 @@ local firmaSinCabida = nil -- si nada cabe y nada cambió, el automático no rec
 local ERRORES_PLANTAR = 3  -- errores seguidos antes de apagar
 local PAUSA_PLANTAR = 0.6  -- segundos entre minion y minion
 
+-- TIPOS QUE QUIERES PLANTAR PRIMERO (antes que el orden por tier).
+-- Ejemplo: { "minionWizard1", "minionGardener1" }. Vacío = solo por tier.
+local PRIORIDAD_TIPOS = {}
+
+-- Recoger minions ya puestos (pickUpMinion). Nunca automático ni guardado.
+local tierRecoger = 1      -- recoge solo minions de este tier o menos
+local limiteRecoger = 10   -- máximo por tanda
+local confirmaHasta = 0    -- os.clock() hasta el que vale el "toca de nuevo"
+
 local function parcela()
     return CollectionService:GetTagged("MinionVillagePlot")[1]
 end
@@ -1091,7 +1101,15 @@ local function gruposInventario(datos, U)
                 tier = tierDe(it.nm), w = w, h = h })
         end
     end
+    local function prioridadDe(nm)
+        for i, n in ipairs(PRIORIDAD_TIPOS) do
+            if n == nm then return i end
+        end
+        return math.huge
+    end
     table.sort(grupos, function(a, b)
+        local pa, pb = prioridadDe(a.nm), prioridadDe(b.nm)
+        if pa ~= pb then return pa < pb end
         if a.tier ~= b.tier then return a.tier > b.tier end
         if a.w * a.h ~= b.w * b.h then return a.w * a.h > b.w * b.h end
         return a.nm < b.nm
@@ -1254,6 +1272,97 @@ local function plantarTanda(maximo, esAuto)
         warn("[Minions] Plantar: " .. tostring(err))
         if esAuto then plantar = false end
     end
+end
+
+-------------------------------------------------------------------
+-- RECOGER MINIONS PUESTOS (botón "Pick Up" del juego)
+-- MinionVillageService:pickUpMinion(idColocado) -> ok, mensaje
+-- Solo a mano, con confirmación, con límite y tier máximo.
+-- Empieza por los de menor tier y, entre iguales, por los más nuevos.
+-------------------------------------------------------------------
+local function listaRecoger(datos, tierMax)
+    local lista = {}
+    for id, m in pairs(datos.minionVillagePlaced or {}) do
+        local t = tierDe(m.nm)
+        if t <= tierMax then
+            table.insert(lista, { id = id, nm = m.nm, tier = t,
+                since = tonumber(m.since) or 0 })
+        end
+    end
+    table.sort(lista, function(a, b)
+        if a.tier ~= b.tier then return a.tier < b.tier end
+        if a.since ~= b.since then return a.since > b.since end
+        return tostring(a.id) < tostring(b.id)
+    end)
+    return lista
+end
+
+local function recogerTanda(maximo)
+    if plantando then return end
+    if plantar then
+        resumenPlan = "Apaga 'Plantar automático' antes de recoger"
+        return
+    end
+    plantando = true
+    local ok, err = pcall(function()
+        local datos = misDatos()
+        local lista = listaRecoger(datos, tierRecoger)
+        local usar = math.min(#lista, maximo)
+        if usar <= 0 then
+            resumenPlan = "No hay minions de tier " .. tierRecoger .. " o menos"
+            return
+        end
+        local hechos, fallos = 0, 0
+        for i = 1, usar do
+            if not corriendo then break end
+            local e = lista[i]
+            local okP, okS, extra = pcall(servicio, "MinionVillageService",
+                "pickUpMinion", e.id)
+            if okP and okS == true then
+                hechos, fallos = hechos + 1, 0
+                resumenPlan = "Recogiendo " .. hechos .. "/" .. usar
+            else
+                fallos = fallos + 1
+                local msg = okP and tostring(extra) or tostring(okS)
+                warn(string.format("[Minions] pickUpMinion %s: %s", e.nm, msg))
+                resumenPlan = "Error: " .. msg
+                if fallos >= ERRORES_PLANTAR then
+                    resumenPlan = "Detenido por " .. fallos
+                        .. " errores. Último: " .. msg
+                    break
+                end
+            end
+            pintar()
+            task.wait(PAUSA_PLANTAR)
+        end
+        if fallos < ERRORES_PLANTAR then
+            resumenPlan = "Recogidos: " .. hechos
+                .. ". Ahora usa 'Plantar una tanda'"
+        end
+    end)
+    plantando = false
+    if not ok then
+        resumenPlan = "Error: " .. tostring(err)
+        warn("[Minions] Recoger: " .. tostring(err))
+    end
+end
+
+-- Primer toque: avisa cuántos. Segundo toque (8 s): recoge.
+local function pedirRecoger()
+    if os.clock() < confirmaHasta then
+        confirmaHasta = 0
+        task.spawn(function() recogerTanda(limiteRecoger) end)
+        return
+    end
+    local lista = listaRecoger(misDatos(), tierRecoger)
+    local n = math.min(#lista, limiteRecoger)
+    if n <= 0 then
+        resumenPlan = "No hay minions de tier " .. tierRecoger .. " o menos"
+        return
+    end
+    confirmaHasta = os.clock() + 8
+    resumenPlan = "Se recogerán " .. n .. " (tier <= " .. tierRecoger
+        .. "). Toca de nuevo en 8 s para confirmar"
 end
 
 -------------------------------------------------------------------
@@ -1773,6 +1882,20 @@ interruptor(pPlantar, "Plantar automático", function() return plantar end,
         plantar = not plantar
         firmaSinCabida = nil
     end)
+boton(pPlantar, function() return "Recoger: tier <= " .. tierRecoger end,
+    function()
+        tierRecoger = siguienteValor({ 1, 2, 3 }, tierRecoger)
+        confirmaHasta = 0
+    end)
+boton(pPlantar, function() return "Recoger máx: " .. limiteRecoger end,
+    function()
+        limiteRecoger = siguienteValor({ 10, 50, 100, 500 }, limiteRecoger)
+        confirmaHasta = 0
+    end)
+boton(pPlantar, "Recoger 1 (prueba)", function()
+    task.spawn(function() recogerTanda(1) end)
+end)
+boton(pPlantar, "Recoger tanda (confirmar)", pedirRecoger)
 
 -- AVISOS
 local pAvisos = pagina("Avisos", 6)
@@ -1854,7 +1977,7 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v11 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v12 cargado. Esquinas guardadas: " .. #esquinas)
 
 -- ARRANQUE AUTOMÁTICO: 15 s de margen para cancelarlo
 if autoInicio then
