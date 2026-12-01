@@ -1,7 +1,7 @@
 --[[
-    RCU Minions v0.9
+    RCU Minions v10
     Recolectar + huevo con vigilante + premios + autoclick + Anti-AFK
-    No compra y no toca "Pick Up".
+    + mercado, aventuras, barriles y evolución. No toca "Pick Up".
     Usa los controladores del propio juego (huevo, clic, datos).
     Con "Iniciar solo al entrar" puede ir en la carpeta autoexec de Delta.
 ]]
@@ -218,11 +218,13 @@ local function webhookValido(url)
         or url:match("^https://discordapp%.com/api/webhooks/") ~= nil
 end
 
+local extraResumen -- lo define la sección ALDEA
 local function resumen()
     local s = os.time() - inicioScript
+    local extra = extraResumen and extraResumen() or ""
     return string.format("%dh %dm | vueltas %d | vigilante %d",
         math.floor(s / 3600), math.floor(s % 3600 / 60),
-        vueltas, reactivaciones)
+        vueltas, reactivaciones) .. extra
 end
 
 local function avisar(texto, forzar)
@@ -692,6 +694,366 @@ task.spawn(function()
 end)
 
 -------------------------------------------------------------------
+-- ALDEA: mercado, aventuras, barriles, evolución y edificios
+-- Todo pasa por las mismas funciones que usan los menús del juego.
+-------------------------------------------------------------------
+local vender, aventuras = false, false
+local barriles, evolucionar = false, false -- gastan: nunca se guardan
+local precioMinimo = 0.5   -- 0 cualquiera, 0.5 medio, 0.75 alto
+local guardarMateriales = true
+local barrilElegido, limiteBarriles, barrilesAbiertos = 1, 10, 0
+local tierMaximo = 2
+local monedasGanadas, aventurasReclamadas = 0, 0
+local ARCHIVO_AVENTURAS = "rcu_aventuras_" .. tostring(game.PlaceId) .. ".json"
+local pendientes = {} -- aventuras reclamadas que falta volver a enviar
+
+local function Knit() return require(ReplicatedStorage.Packages.Knit) end
+local function Compartido(...)
+    local actual = ReplicatedStorage.Shared
+    for _, nombre in ipairs({ ... }) do actual = actual[nombre] end
+    return require(actual)
+end
+local function misDatos() return delJuego("DataController"):getData() end
+
+-- Llama a un servicio del juego (devuelve promesa o valores directos)
+local function servicio(nombre, metodo, ...)
+    local s = Knit().GetService(nombre)
+    local r = table.pack(s[metodo](s, ...))
+    if type(r[1]) == "table" and r[1].await then
+        local a = table.pack(r[1]:await())
+        if not a[1] then return false, tostring(a[2]) end
+        return table.unpack(a, 2, a.n)
+    end
+    return table.unpack(r, 1, r.n)
+end
+
+local function cantidad(datos, item)
+    local mio = Compartido("Util").itemUtils.getItemFromNameAndClass(
+        datos, item:getName(), item:getClass())
+    return mio and mio:getAmount() or 0
+end
+
+local function clave(item) return item:getClass() .. ":" .. item:getName() end
+
+-- Materiales de edificios sin construir y de la siguiente mejora
+local function reservados(datos)
+    local lista, edificios = {}, 0
+    for id, edificio in pairs(Compartido("List", "Buildings")) do
+        if edificio.minionVillage then
+            edificios = edificios + 1
+            if not datos.buildings[id] then
+                for _, item in pairs(edificio.required or {}) do
+                    lista[clave(item)] = true
+                end
+            end
+        end
+    end
+    -- si no se pueden saber los materiales, mejor no vender
+    if edificios == 0 then
+        error("no encontré los edificios de la aldea; no vendo nada")
+    end
+    pcall(function()
+        for nombre, mejora in pairs(Compartido("List", "Village",
+            "VillageUpgrades")) do
+            local sig = mejora.upgrades[(datos.villageUpgrades[nombre] or 0) + 1]
+            if sig and sig.cost and sig.cost:getName() ~= "villageCoins" then
+                lista[clave(sig.cost)] = true
+            end
+        end
+    end)
+    return lista
+end
+
+-- MERCADO ---------------------------------------------------------
+local function venderTodo()
+    local datos = misDatos()
+    local util = Compartido("Util")
+    local ahora = Knit().serverTimeNow
+    local guardados = guardarMateriales and reservados(datos) or {}
+    local fallos = 0
+    for indice, entrada in pairs(Compartido("List", "Village",
+        "VillageMarket")) do
+        if not (corriendo and vender) then return end
+        local item = entrada.item
+        local _, posicionPrecio = util.minionVillageUtils
+            .getMarketPrice(indice, ahora)
+        if not guardados[clave(item)] and posicionPrecio >= precioMinimo
+            and cantidad(datos, item) > 0 then
+            local ok, extra = servicio("MinionVillageService",
+                "sellMarketItem", indice)
+            if ok then
+                monedasGanadas = monedasGanadas + (tonumber(extra) or 0)
+                print("[Minions] Vendido " .. item:getName() .. ": "
+                    .. tostring(extra) .. " Village Coins")
+                fallos = 0
+            else
+                warn("[Minions] No se vendió " .. item:getName() .. ": "
+                    .. tostring(extra))
+                fallos = fallos + 1
+                if fallos >= 3 then return end
+            end
+            task.wait(1.5)
+        end
+    end
+end
+
+-- AVENTURAS -------------------------------------------------------
+local function guardarPendientes()
+    if not writefile then return end
+    pcall(function()
+        writefile(ARCHIVO_AVENTURAS, HttpService:JSONEncode(pendientes))
+    end)
+end
+
+pcall(function()
+    if isfile and isfile(ARCHIVO_AVENTURAS) then
+        pendientes = HttpService:JSONDecode(readfile(ARCHIVO_AVENTURAS))
+    end
+end)
+
+local function tiempoRestante(datos, aventura)
+    local duraciones = Compartido("List", "PetAdventureDurations")
+    local rapidez = Compartido("Util").upgradeUtils
+        .getAllUpgradeMultipliers(datos, "adventureSpeed")
+    return duraciones[aventura.durationId].duration * (1 - rapidez)
+        - (Knit().serverTimeNow - aventura.startedAt)
+end
+
+local function atenderAventuras()
+    local datos = misDatos()
+    local listas = {}
+    for id, a in pairs(datos.petAdventures2) do
+        if tiempoRestante(datos, a) <= -2 then
+            local mascotas = {}
+            for k, v in pairs(a.pets) do mascotas[k] = v end
+            table.insert(listas,
+                { id = id, duracion = a.durationId, mascotas = mascotas })
+        end
+    end
+    for _, a in ipairs(listas) do
+        if not (corriendo and aventuras) then return end
+        local ok, extra = servicio("PetService", "claimPetAdventure", a.id)
+        if ok then
+            aventurasReclamadas = aventurasReclamadas + 1
+            print("[Minions] Aventura reclamada")
+            table.insert(pendientes,
+                { duracion = a.duracion, mascotas = a.mascotas, fallos = 0 })
+            guardarPendientes()
+        else
+            warn("[Minions] No se reclamó la aventura: " .. tostring(extra))
+        end
+        task.wait(3)
+    end
+    -- reenvía con las mismas mascotas y la misma duración
+    for i = #pendientes, 1, -1 do
+        if not (corriendo and aventuras) then return end
+        local p = pendientes[i]
+        local ok, extra = servicio("PetService", "startPetAdventure",
+            p.duracion, p.mascotas)
+        if ok then
+            print("[Minions] Aventura enviada de nuevo")
+            table.remove(pendientes, i)
+        else
+            p.fallos = (p.fallos or 0) + 1
+            warn("[Minions] No se pudo enviar la aventura: " .. tostring(extra))
+            if p.fallos >= 3 then
+                table.remove(pendientes, i)
+                avisar("OJO: no pude reenviar una aventura")
+            end
+        end
+        guardarPendientes()
+        task.wait(3)
+    end
+end
+
+-- BARRILES --------------------------------------------------------
+local function datosBarril()
+    return Compartido("List", "Village", "Barrels")[barrilElegido]
+end
+
+local function barrilBloqueado(datos, barril)
+    return barril.reqUpgrade ~= nil and Compartido("Util").upgradeUtils
+        .getAllUpgradeMultipliers(datos, barril.reqUpgrade) < 1
+end
+
+local function monedas(datos)
+    local mio = Compartido("Util").itemUtils.getItemFromNameAndClass(
+        datos, "villageCoins", "currency")
+    return mio and mio:getAmount() or 0
+end
+
+local function abrirBarriles()
+    local fallos = 0
+    while corriendo and barriles do
+        local datos = misDatos()
+        local barril = datosBarril()
+        local motivo
+        if barrilesAbiertos >= limiteBarriles then
+            motivo = "llegaste al límite de " .. limiteBarriles
+        elseif barrilBloqueado(datos, barril) then
+            motivo = barril.name .. " está bloqueado"
+        elseif monedas(datos) < barril.price then
+            motivo = "no alcanzan las Village Coins"
+        end
+        if not motivo then
+            local ok, extra = servicio("MinionVillageService", "openBarrel",
+                barrilElegido)
+            if ok then
+                barrilesAbiertos = barrilesAbiertos + 1
+                fallos = 0
+            else
+                fallos = fallos + 1
+                warn("[Minions] Barril: " .. tostring(extra))
+                if fallos >= 3 then motivo = "3 errores seguidos" end
+            end
+        end
+        if motivo then
+            barriles = false
+            print("[Minions] Barriles detenidos: " .. motivo)
+        end
+        pintar()
+        task.wait(3) -- sin prisa, como abrirlos a mano
+    end
+end
+
+-- EVOLUCIÓN -------------------------------------------------------
+local function evolucionarTodo()
+    local recetas = Compartido("List", "Village", "MinionEvolutionMachine")
+    local fallos = 0
+    for tier = 2, tierMaximo do
+        for id, receta in pairs(recetas) do
+            if not (corriendo and evolucionar) then return end
+            if receta.category == "tier" .. tier then
+                local datos = misDatos()
+                local veces = math.huge
+                for _, item in pairs(receta.required) do
+                    veces = math.min(veces, math.floor(
+                        cantidad(datos, item) / item:getAmount()))
+                end
+                if veces >= 1 and veces < math.huge then
+                    local ok, extra = servicio("MinionVillageService",
+                        "evolveMinion", id, veces)
+                    if ok then
+                        print("[Minions] Evolucionado " .. tostring(id)
+                            .. " x" .. veces)
+                        fallos = 0
+                    else
+                        warn("[Minions] Evolución: " .. tostring(extra))
+                        fallos = fallos + 1
+                        if fallos >= 3 then return end
+                    end
+                    task.wait(1.5)
+                end
+            end
+        end
+    end
+end
+
+-- EDIFICIOS -------------------------------------------------------
+local function estadoEdificios()
+    local datos = misDatos()
+    local lista = Compartido("List", "Buildings")
+    local hechos, total, disponibles = 0, 0, {}
+    for id, e in pairs(lista) do
+        if e.minionVillage then
+            total = total + 1
+            if datos.buildings[id] then
+                hechos = hechos + 1
+            elseif not e.previousBuilding
+                or datos.buildings[e.previousBuilding] then
+                local partes, falta = {}, 0
+                for _, item in pairs(e.required) do
+                    local tengo, pide = cantidad(datos, item), item:getAmount()
+                    falta = falta + math.max(0, 1 - tengo / pide)
+                    table.insert(partes, string.format("%s %d/%d",
+                        item:getName(), math.floor(tengo), math.floor(pide)))
+                end
+                table.insert(disponibles, { id = id, nombre = e.name,
+                    falta = falta, detalle = table.concat(partes, ", ") })
+            end
+        end
+    end
+    table.sort(disponibles, function(a, b) return a.falta < b.falta end)
+    return hechos, total, disponibles
+end
+
+local function informeEdificios()
+    local hechos, total, disponibles = estadoEdificios()
+    local lineas = { "Edificios: " .. hechos .. "/" .. total }
+    pcall(function()
+        for _, barril in pairs(Compartido("List", "Village", "Barrels")) do
+            if barril.reqUpgrade then
+                for _, nivel in pairs(Compartido("List", "Village",
+                    "BuildingRewards").normal) do
+                    for _, premio in pairs(nivel.rewards) do
+                        if premio:getName() == barril.reqUpgrade then
+                            table.insert(lineas, barril.name .. " pide "
+                                .. nivel.required .. " edificios")
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    for _, e in ipairs(disponibles) do
+        table.insert(lineas, (e.falta == 0 and "[LISTO] " or "[falta] ")
+            .. e.nombre .. ": " .. e.detalle)
+    end
+    local texto = table.concat(lineas, "\n")
+    print("[Minions] " .. texto)
+    if setclipboard then pcall(setclipboard, texto) end
+    return hechos, total, disponibles
+end
+
+-- Abre la ventana del juego para que TÚ confirmes la construcción
+local function abrirConstruccion()
+    local _, _, disponibles = estadoEdificios()
+    local e = disponibles[1]
+    if not e then
+        warn("[Minions] No hay edificios disponibles")
+        return
+    end
+    local ventanaJuego = jugador.PlayerGui.MainUI.Menus.BuildConfirmFrame
+    ventanaJuego:SetAttribute("buildingId", e.id)
+    local UI = Knit().GetController("UIController")
+    UI:closeAllFrames("BuildConfirmFrame")
+    UI:openFrame("BuildConfirmFrame", true)
+    print("[Minions] Abierta la construcción de " .. e.nombre)
+end
+
+extraResumen = function()
+    return string.format(" | vendido %d | aventuras %d",
+        math.floor(monedasGanadas), aventurasReclamadas)
+end
+
+-- Bucles: cada tarea corre sola y un error no detiene las otras
+local function cadaTanto(segundos, activa, tarea, nombre)
+    task.spawn(function()
+        local falta = 0
+        while corriendo do
+            if not activa() then
+                falta = 0 -- al encenderla actúa enseguida
+            elseif falta <= 0 then
+                local ok, err = pcall(tarea)
+                falta = segundos
+                if not ok then
+                    warn("[Minions] " .. nombre .. ": " .. tostring(err))
+                    falta = 60
+                end
+                pintar()
+            end
+            task.wait(1)
+            falta = falta - 1
+        end
+    end)
+end
+
+cadaTanto(60, function() return vender end, venderTodo, "Mercado")
+cadaTanto(30, function() return aventuras end, atenderAventuras, "Aventuras")
+cadaTanto(2, function() return barriles end, abrirBarriles, "Barriles")
+cadaTanto(60, function() return evolucionar end, evolucionarTodo, "Evolución")
+
+-------------------------------------------------------------------
 -- GUARDAR / CARGAR AJUSTES
 -------------------------------------------------------------------
 local ARCHIVO_AJUSTES = "rcu_ajustes_" .. tostring(game.PlaceId) .. ".json"
@@ -710,6 +1072,10 @@ local function guardarAjustes()
             autoInicio = autoInicio,
             ahorro = ahorro,
             avisosDiscord = avisosDiscord,
+            vender = vender,
+            aventuras = aventuras,
+            precioMinimo = precioMinimo,
+            guardarMateriales = guardarMateriales,
         }))
     end)
 end
@@ -729,6 +1095,12 @@ local function cargarAjustes()
         ahorro = d.ahorro == true
         avisosDiscord = d.avisosDiscord == true
         if ahorro then aplicarAhorro() end
+        vender = d.vender == true
+        aventuras = d.aventuras == true
+        precioMinimo = tonumber(d.precioMinimo) or precioMinimo
+        if d.guardarMateriales ~= nil then
+            guardarMateriales = d.guardarMateriales
+        end
         if d.autoclick and not autoclick then alternarAutoclick() end
     end)
 end
@@ -742,7 +1114,7 @@ local ACENTO = Color3.fromRGB(88, 130, 255)
 local VERDE = Color3.fromRGB(46, 170, 96)
 local GRIS = Color3.fromRGB(70, 73, 88)
 local TEXTO = Color3.fromRGB(238, 240, 248)
-local ANCHO, ALTO = 300, 262
+local ANCHO, ALTO = 300, 264
 local ARCHIVO_UI = "rcu_ui_" .. tostring(game.PlaceId) .. ".json"
 
 local gui = Instance.new("ScreenGui")
@@ -872,8 +1244,8 @@ end
 
 local function pagina(nombre, indice)
     local t = crear("TextButton", ventana, {
-        Size = UDim2.fromOffset(74, 32),
-        Position = UDim2.fromOffset(8, 38 + (indice - 1) * 36),
+        Size = UDim2.fromOffset(74, 29),
+        Position = UDim2.fromOffset(8, 38 + (indice - 1) * 32),
         BackgroundColor3 = PANEL, TextColor3 = TEXTO, TextSize = 13,
         Font = Enum.Font.GothamMedium, Text = nombre,
     })
@@ -1041,8 +1413,73 @@ interruptor(pPremios, "Tiempo jugado", function() return premiosJuego end,
 interruptor(pPremios, "Pase de season", function() return premiosPase end,
     function() premiosPase = not premiosPase end)
 
+interruptor(pPremios, "Aventuras mascotas",
+    function() return aventuras end, function() aventuras = not aventuras end)
+
+-- ALDEA
+local pAldea = pagina("Aldea", 5)
+local function titulo(texto)
+    local t = fila(pAldea, "TextLabel")
+    t.Size = UDim2.new(1, -6, 0, 20)
+    t.BackgroundTransparency = 1
+    t.Font = Enum.Font.GothamBold
+    t.Text = texto
+end
+
+titulo("Mercado")
+interruptor(pAldea, "Vender cosechas", function() return vender end,
+    function() vender = not vender end)
+boton(pAldea, function()
+    local n = precioMinimo >= 0.75 and "alto"
+        or (precioMinimo >= 0.5 and "medio o más" or "cualquiera")
+    return "Precio: " .. n
+end, function()
+    precioMinimo = precioMinimo >= 0.75 and 0
+        or (precioMinimo >= 0.5 and 0.75 or 0.5)
+end)
+interruptor(pAldea, "Guardar materiales",
+    function() return guardarMateriales end,
+    function() guardarMateriales = not guardarMateriales end)
+
+titulo("Barriles (gasta monedas)")
+boton(pAldea, function()
+    local ok, b = pcall(datosBarril)
+    if not ok or not b then return "Barril " .. barrilElegido end
+    return tostring(b.name) .. " (" .. tostring(b.price) .. ")"
+end, function()
+    local total = #Compartido("List", "Village", "Barrels")
+    barrilElegido = barrilElegido % total + 1
+    barriles = false
+end)
+boton(pAldea, function() return "Máximo: " .. limiteBarriles end, function()
+    limiteBarriles = siguienteValor({ 10, 50, 100, 500 }, limiteBarriles)
+    barriles = false
+end)
+interruptor(pAldea, function()
+    return "Abrir (" .. barrilesAbiertos .. ")"
+end, function() return barriles end, function()
+    barriles = not barriles
+    if barriles then barrilesAbiertos = 0 end
+end)
+
+titulo("Evolución (gasta minions)")
+boton(pAldea, function() return "Hasta: T" .. tierMaximo end, function()
+    tierMaximo = tierMaximo >= 4 and 2 or tierMaximo + 1
+    evolucionar = false
+end)
+interruptor(pAldea, "Evolucionar", function() return evolucionar end,
+    function() evolucionar = not evolucionar end)
+
+titulo("Golden Barrel")
+local cuenta = "Ver qué falta"
+boton(pAldea, function() return cuenta end, function()
+    local hechos, total = informeEdificios()
+    cuenta = "Edificios " .. hechos .. "/" .. total .. " (copiado)"
+end)
+boton(pAldea, "Abrir construcción", abrirConstruccion)
+
 -- AVISOS
-local pAvisos = pagina("Avisos", 5)
+local pAvisos = pagina("Avisos", 6)
 local caja = fila(pAvisos, "TextBox")
 caja.ClearTextOnFocus = false
 caja.Text = ""
@@ -1075,7 +1512,7 @@ boton(pAvisos, "Borrar webhook", function()
 end)
 
 -- AJUSTES
-local ajustes = pagina("Ajustes", 6)
+local ajustes = pagina("Ajustes", 7)
 interruptor(ajustes, "Anti-AFK",
     function() return antiAFK end, function() antiAFK = not antiAFK end)
 interruptor(ajustes, "Iniciar al entrar", function() return autoInicio end,
@@ -1085,6 +1522,7 @@ interruptor(ajustes, "Modo ahorro", function() return ahorro end, function()
     aplicarAhorro()
 end)
 local hoja = fila(ajustes, "TextLabel")
+hoja.Size = UDim2.new(1, -6, 0, 50)
 table.insert(refrescos, function() hoja.Text = resumen() end)
 
 local function detener()
@@ -1120,7 +1558,7 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v0.9 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v10 cargado. Esquinas guardadas: " .. #esquinas)
 
 -- ARRANQUE AUTOMÁTICO: 15 s de margen para cancelarlo
 if autoInicio then
