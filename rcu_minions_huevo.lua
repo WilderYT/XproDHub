@@ -1,7 +1,8 @@
 --[[
-    RCU Minions v10
+    RCU Minions v11
     Recolectar + huevo con vigilante + premios + autoclick + Anti-AFK
     + mercado, aventuras, barriles y evolución. No toca "Pick Up".
+    v11: plantar minions solo (pestaña Plantar) + diagnóstico de materiales.
     Usa los controladores del propio juego (huevo, clic, datos).
     Con "Iniciar solo al entrar" puede ir en la carpeta autoexec de Delta.
 ]]
@@ -23,6 +24,7 @@ local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 local UserInput = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
 
 local temprano = not game:IsLoaded()
 if temprano then game.Loaded:Wait() end
@@ -1026,6 +1028,271 @@ extraResumen = function()
         math.floor(monedasGanadas), aventurasReclamadas)
 end
 
+-------------------------------------------------------------------
+-- PLANTAR MINIONS (botón "Place Minion" del juego)
+-- MinionVillageService:placeMinion(itemId, x, z) -> ok, mensaje
+-- NUNCA recoge minions ya puestos (no se llama a pickUpMinion).
+-- Todo gasto/cambio arranca APAGADO y se detiene tras 3 errores.
+-------------------------------------------------------------------
+local plantar = false      -- automático: nunca se guarda, arranca apagado
+local limiteTanda = 50     -- máximo de minions por tanda
+local plantados = 0        -- total plantado desde que abrió el script
+local resumenPlan = "Sin calcular"
+local plantando = false    -- evita dos tandas a la vez
+local firmaSinCabida = nil -- si nada cabe y nada cambió, el automático no recalcula
+local ERRORES_PLANTAR = 3  -- errores seguidos antes de apagar
+local PAUSA_PLANTAR = 0.6  -- segundos entre minion y minion
+
+local function parcela()
+    return CollectionService:GetTagged("MinionVillagePlot")[1]
+end
+
+-- "minionMechanic3" -> 3 (mayor número = mayor tier)
+local function tierDe(nm)
+    return tonumber(tostring(nm):match("(%d+)$")) or 0
+end
+
+local function contarPuestos(datos)
+    local n = 0
+    for _ in pairs(datos.minionVillagePlaced or {}) do n = n + 1 end
+    return n
+end
+
+-- Capacidad máxima de la aldea (nil si no se pudo calcular)
+local function capacidadAldea(datos)
+    local ok, v = pcall(function()
+        return Compartido("Values", "MinionCapacity")(nil, datos)
+    end)
+    if ok and tonumber(v) then return tonumber(v) end
+    return nil
+end
+
+-- Tamaño de un minion en casillas: devuelve ancho, alto (o nil, motivo)
+local function tamanoDe(U, nm)
+    local ok, a, b = pcall(U.getSize, nm)
+    if not ok then return nil, "getSize falló: " .. tostring(a) end
+    if type(a) == "number" then
+        return a, (type(b) == "number" and b or a)
+    end
+    return nil, "getSize(" .. tostring(nm) .. ") devolvió " .. typeof(a)
+        .. " y no sé leerlo: dime qué devuelve"
+end
+
+-- Minions del inventario: { id, nm, n, tier, w, h }, mayor tier primero
+local function gruposInventario(datos, U)
+    local grupos, total = {}, 0
+    for id, it in pairs((datos.inventory or {}).minion or {}) do
+        local n = tonumber(it.am) or 1
+        if it.nm and n > 0 then
+            local w, h = tamanoDe(U, it.nm)
+            if not w then return nil, h end
+            total = total + n
+            table.insert(grupos, { id = id, nm = it.nm, n = n,
+                tier = tierDe(it.nm), w = w, h = h })
+        end
+    end
+    table.sort(grupos, function(a, b)
+        if a.tier ~= b.tier then return a.tier > b.tier end
+        if a.w * a.h ~= b.w * b.h then return a.w * a.h > b.w * b.h end
+        return a.nm < b.nm
+    end)
+    return grupos, total
+end
+
+-- Calcula dónde irían TODOS los minions del inventario (filas sin huecos,
+-- primero los de mayor tier). Usa canPlace del juego sobre una copia
+-- virtual de lo ya colocado: no toca nada del servidor.
+local function calcularPlan(datos, grupos)
+    local plot = parcela()
+    if not plot then return nil, "no encuentro la parcela (MinionVillagePlot)" end
+    local U = Compartido("Util").minionVillageUtils
+    local GRID = tonumber(U.gridSize) or 80
+    local puestos = {}
+    for k, v in pairs(datos.minionVillagePlaced or {}) do puestos[k] = v end
+    local virtual = setmetatable({ minionVillagePlaced = puestos },
+        { __index = datos })
+    local cursor, plan, llamadas = {}, {}, 0
+    for _, g in ipairs(grupos) do
+        local maxX, maxZ = GRID - g.w, GRID - g.h
+        -- si algo no cupo antes, no cabe después: el cursor solo avanza
+        local c = cursor[g.nm] or { x = 0, z = 0 }
+        cursor[g.nm] = c
+        for _ = 1, g.n do
+            local hallado = false
+            while c.z <= maxZ and not hallado do
+                while c.x <= maxX do
+                    llamadas = llamadas + 1
+                    if llamadas % 300 == 0 then task.wait() end -- no congelar
+                    local ok, puede = pcall(U.canPlace, virtual, plot,
+                        g.nm, c.x, c.z)
+                    if not ok then
+                        return nil, "canPlace falló: " .. tostring(puede)
+                    end
+                    if puede then hallado = true break end
+                    c.x = c.x + 1
+                end
+                if not hallado then c.x = 0 c.z = c.z + 1 end
+            end
+            if not hallado then break end -- este tipo ya no cabe más
+            puestos["v" .. (#plan + 1)] = { x = c.x, z = c.z, nm = g.nm }
+            table.insert(plan, { id = g.id, nm = g.nm, x = c.x, z = c.z })
+        end
+    end
+    return plan
+end
+
+-- Datos rápidos: capacidad, puestos, libres y minions en el inventario
+local function situacion()
+    local datos = misDatos()
+    local U = Compartido("Util").minionVillageUtils
+    local grupos, total = gruposInventario(datos, U)
+    if not grupos then return nil, total end
+    local cap, ya = capacidadAldea(datos), contarPuestos(datos)
+    return { datos = datos, grupos = grupos, total = total, cap = cap,
+        ya = ya, libres = cap and math.max(cap - ya, 0) or nil }
+end
+
+-- "Ver cuántos caben": solo calcula y muestra, no planta nada
+local function verPlan()
+    local s, err = situacion()
+    if not s then
+        resumenPlan = "Error: " .. tostring(err)
+        warn("[Minions] Plantar: " .. tostring(err))
+        return
+    end
+    resumenPlan = "Calculando..."
+    pintar()
+    local plan, motivo = calcularPlan(s.datos, s.grupos)
+    if not plan then
+        resumenPlan = "Error: " .. tostring(motivo)
+        warn("[Minions] Plantar: " .. tostring(motivo))
+        return
+    end
+    local usar = math.min(#plan, s.libres or #plan)
+    local lineas = {
+        string.format("Aldea: %d puestos, capacidad %s, libres %s",
+            s.ya, tostring(s.cap or "?"), tostring(s.libres or "?")),
+        string.format("Inventario: %d minions. Caben por espacio: %d. "
+            .. "Se plantarían (capacidad): %d", s.total, #plan, usar),
+    }
+    local porTipo = {}
+    for i = 1, usar do
+        porTipo[plan[i].nm] = (porTipo[plan[i].nm] or 0) + 1
+    end
+    for _, g in ipairs(s.grupos) do
+        table.insert(lineas, string.format("  %s (tier %d, tamaño %dx%d): "
+            .. "tengo %d, se plantan %d", g.nm, g.tier, g.w, g.h, g.n,
+            porTipo[g.nm] or 0))
+    end
+    for i = 1, math.min(usar, 5) do
+        table.insert(lineas, string.format("  #%d %s en x=%d z=%d",
+            i, plan[i].nm, plan[i].x, plan[i].z))
+    end
+    local texto = table.concat(lineas, "\n")
+    print("[Minions] Plan de plantado:\n" .. texto)
+    if setclipboard then pcall(setclipboard, texto) end
+    resumenPlan = string.format("Caben %d de %d. Cap. libre: %s. Se plantan %d",
+        #plan, s.total, tostring(s.libres or "?"), usar)
+end
+
+-- Planta de verdad. maximo = tope de la tanda; esAuto = viene del automático
+local function plantarTanda(maximo, esAuto)
+    if plantando then return end
+    plantando = true
+    local ok, err = pcall(function()
+        local s, motivo = situacion()
+        if not s then error(motivo, 0) end
+        if s.total == 0 then resumenPlan = "No hay minions en el inventario" return end
+        if s.libres and s.libres <= 0 then
+            resumenPlan = "Aldea llena (" .. s.ya .. "/" .. tostring(s.cap) .. ")"
+            return
+        end
+        local firma = s.total .. "/" .. s.ya
+        if esAuto and firma == firmaSinCabida then return end -- nada cambió
+        local plan, m2 = calcularPlan(s.datos, s.grupos)
+        if not plan then error(m2, 0) end
+        local usar = math.min(#plan, s.libres or #plan, maximo)
+        if usar <= 0 then
+            firmaSinCabida = firma
+            resumenPlan = "No cabe ningún minion más"
+            return
+        end
+        firmaSinCabida = nil
+        local hechos, fallos = 0, 0
+        for i = 1, usar do
+            if not corriendo or (esAuto and not plantar) then break end
+            local e = plan[i]
+            local okP, okS, extra = pcall(servicio, "MinionVillageService",
+                "placeMinion", e.id, e.x, e.z)
+            if okP and okS == true then
+                hechos, fallos = hechos + 1, 0
+                plantados = plantados + 1
+                resumenPlan = "Plantando " .. hechos .. "/" .. usar
+            else
+                fallos = fallos + 1
+                local msg = okP and tostring(extra) or tostring(okS)
+                warn(string.format("[Minions] placeMinion %s x=%d z=%d: %s",
+                    e.nm, e.x, e.z, msg))
+                resumenPlan = "Error: " .. msg
+                if fallos >= ERRORES_PLANTAR then
+                    if esAuto then plantar = false end
+                    resumenPlan = "Detenido por " .. fallos
+                        .. " errores. Último: " .. msg
+                    break
+                end
+            end
+            pintar()
+            task.wait(PAUSA_PLANTAR)
+        end
+        if fallos < ERRORES_PLANTAR then
+            resumenPlan = "Tanda lista: " .. hechos .. " plantados"
+        end
+    end)
+    plantando = false
+    if not ok then
+        resumenPlan = "Error: " .. tostring(err)
+        warn("[Minions] Plantar: " .. tostring(err))
+        if esAuto then plantar = false end
+    end
+end
+
+-------------------------------------------------------------------
+-- DIAGNÓSTICO DE MATERIALES (¿por qué salen en 0?)
+-- Compara lo que vende el mercado con lo que piden edificios/mejoras.
+-------------------------------------------------------------------
+local function diagnosticoMateriales()
+    local datos = misDatos()
+    local lineas = { "guardarMateriales=" .. tostring(guardarMateriales)
+        .. "  vender=" .. tostring(vender) }
+    local okR, res = pcall(reservados, datos)
+    local guardados = okR and res or {}
+    if not okR then
+        table.insert(lineas, "reservados() falló: " .. tostring(res))
+    end
+    local nGuardados = 0
+    for _ in pairs(guardados) do nGuardados = nGuardados + 1 end
+    table.insert(lineas, "Claves protegidas (edificios + mejoras): " .. nGuardados)
+    local enMercado = {}
+    for indice, entrada in pairs(Compartido("List", "Village", "VillageMarket")) do
+        pcall(function()
+            local item = entrada.item
+            local k = clave(item)
+            enMercado[k] = true
+            table.insert(lineas, string.format("[%s] %s  tengo: %s  protegido: %s",
+                tostring(indice), k, tostring(cantidad(datos, item)),
+                tostring(guardados[k] == true)))
+        end)
+    end
+    for k in pairs(guardados) do
+        if not enMercado[k] then
+            table.insert(lineas, "Piden los edificios pero NO se vende: " .. k)
+        end
+    end
+    local texto = table.concat(lineas, "\n")
+    print("[Minions] Diagnóstico de materiales:\n" .. texto)
+    if setclipboard then pcall(setclipboard, texto) end
+end
+
 -- Bucles: cada tarea corre sola y un error no detiene las otras
 local function cadaTanto(segundos, activa, tarea, nombre)
     task.spawn(function()
@@ -1052,6 +1319,8 @@ cadaTanto(60, function() return vender end, venderTodo, "Mercado")
 cadaTanto(30, function() return aventuras end, atenderAventuras, "Aventuras")
 cadaTanto(2, function() return barriles end, abrirBarriles, "Barriles")
 cadaTanto(60, function() return evolucionar end, evolucionarTodo, "Evolución")
+cadaTanto(60, function() return plantar end,
+    function() plantarTanda(limiteTanda, true) end, "Plantar")
 
 -------------------------------------------------------------------
 -- GUARDAR / CARGAR AJUSTES
@@ -1076,6 +1345,7 @@ local function guardarAjustes()
             aventuras = aventuras,
             precioMinimo = precioMinimo,
             guardarMateriales = guardarMateriales,
+            limiteTanda = limiteTanda,
         }))
     end)
 end
@@ -1101,6 +1371,7 @@ local function cargarAjustes()
         if d.guardarMateriales ~= nil then
             guardarMateriales = d.guardarMateriales
         end
+        limiteTanda = tonumber(d.limiteTanda) or limiteTanda
         if d.autoclick and not autoclick then alternarAutoclick() end
     end)
 end
@@ -1114,7 +1385,7 @@ local ACENTO = Color3.fromRGB(88, 130, 255)
 local VERDE = Color3.fromRGB(46, 170, 96)
 local GRIS = Color3.fromRGB(70, 73, 88)
 local TEXTO = Color3.fromRGB(238, 240, 248)
-local ANCHO, ALTO = 300, 264
+local ANCHO, ALTO = 300, 296 -- 8 pestañas
 local ARCHIVO_UI = "rcu_ui_" .. tostring(game.PlaceId) .. ".json"
 
 local gui = Instance.new("ScreenGui")
@@ -1477,6 +1748,31 @@ boton(pAldea, function() return cuenta end, function()
     cuenta = "Edificios " .. hechos .. "/" .. total .. " (copiado)"
 end)
 boton(pAldea, "Abrir construcción", abrirConstruccion)
+boton(pAldea, "Diagnóstico materiales", diagnosticoMateriales)
+
+-- PLANTAR
+local pPlantar = pagina("Plantar", 8)
+local ayuda = fila(pPlantar, "TextLabel")
+ayuda.Size = UDim2.new(1, -6, 0, 58)
+ayuda.TextSize = 12
+table.insert(refrescos, function() ayuda.Text = resumenPlan end)
+boton(pPlantar, "1) Ver cuántos caben", function()
+    task.spawn(verPlan) -- solo calcula; no planta nada
+end)
+boton(pPlantar, "2) Probar con 1 minion", function()
+    task.spawn(function() plantarTanda(1, false) end)
+end)
+boton(pPlantar, function() return "Tanda máxima: " .. limiteTanda end, function()
+    limiteTanda = siguienteValor({ 10, 50, 100, 500 }, limiteTanda)
+end)
+boton(pPlantar, "3) Plantar una tanda", function()
+    task.spawn(function() plantarTanda(limiteTanda, false) end)
+end)
+interruptor(pPlantar, "Plantar automático", function() return plantar end,
+    function()
+        plantar = not plantar
+        firmaSinCabida = nil
+    end)
 
 -- AVISOS
 local pAvisos = pagina("Avisos", 6)
@@ -1558,7 +1854,7 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v10 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v11 cargado. Esquinas guardadas: " .. #esquinas)
 
 -- ARRANQUE AUTOMÁTICO: 15 s de margen para cancelarlo
 if autoInicio then
