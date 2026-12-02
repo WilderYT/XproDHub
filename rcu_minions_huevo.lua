@@ -3,6 +3,7 @@
     Recolectar + huevo con vigilante + premios + autoclick + Anti-AFK
     + mercado, aventuras, barriles y evolución. No toca "Pick Up".
     v11: plantar minions solo (pestaña Plantar) + diagnóstico de materiales.
+    v13: recoger muestra la respuesta cruda y verifica con datos; pestaña Pociones.
     v12: recoger minions puestos (pickUpMinion, con confirmación) + prioridad de tipos.
     Usa los controladores del propio juego (huevo, clic, datos).
     Con "Iniciar solo al entrar" puede ir en la carpeta autoexec de Delta.
@@ -1240,90 +1241,26 @@ local function plantarTanda(maximo, esAuto)
         for i = 1, usar do
             if not corriendo or (esAuto and not plantar) then break end
             local e = plan[i]
-            local okP, okS, extra = pcall(servicio, "MinionVillageService",
-                "placeMinion", e.id, e.x, e.z)
-            if okP and okS == true then
-                hechos, fallos = hechos + 1, 0
-                plantados = plantados + 1
-                resumenPlan = "Plantando " .. hechos .. "/" .. usar
-            else
-                fallos = fallos + 1
-                local msg = okP and tostring(extra) or tostring(okS)
-                warn(string.format("[Minions] placeMinion %s x=%d z=%d: %s",
-                    e.nm, e.x, e.z, msg))
-                resumenPlan = "Error: " .. msg
-                if fallos >= ERRORES_PLANTAR then
-                    if esAuto then plantar = false end
-                    resumenPlan = "Detenido por " .. fallos
-                        .. " errores. Último: " .. msg
-                    break
-                end
+            -- v13: guardo TODO lo que devuelve el servidor (sin suponer formato)
+            local r = table.pack(pcall(servicio, "MinionVillageService",
+                "pickUpMinion", e.id))
+            local partes = {}
+            for k = 2, r.n do partes[#partes + 1] = type(r[k]) .. ":" .. tostring(r[k]) end
+            local crudo = table.concat(partes, " | ")
+            task.wait(0.6) -- margen para que los datos se actualicen
+            local colocados = misDatos().minionVillagePlaced or {}
+            local sigue = colocados[e.id] ~= nil
+            if hechos + fallos == 0 then -- el primero siempre se imprime
+                print(string.format("[Minions] pickUp crudo: pcall=%s | %s | sigueColocado=%s | id=%s",
+                    tostring(r[1]), crudo, tostring(sigue), tostring(e.id)))
             end
-            pintar()
-            task.wait(PAUSA_PLANTAR)
-        end
-        if fallos < ERRORES_PLANTAR then
-            resumenPlan = "Tanda lista: " .. hechos .. " plantados"
-        end
-    end)
-    plantando = false
-    if not ok then
-        resumenPlan = "Error: " .. tostring(err)
-        warn("[Minions] Plantar: " .. tostring(err))
-        if esAuto then plantar = false end
-    end
-end
-
--------------------------------------------------------------------
--- RECOGER MINIONS PUESTOS (botón "Pick Up" del juego)
--- MinionVillageService:pickUpMinion(idColocado) -> ok, mensaje
--- Solo a mano, con confirmación, con límite y tier máximo.
--- Empieza por los de menor tier y, entre iguales, por los más nuevos.
--------------------------------------------------------------------
-local function listaRecoger(datos, tierMax)
-    local lista = {}
-    for id, m in pairs(datos.minionVillagePlaced or {}) do
-        local t = tierDe(m.nm)
-        if t <= tierMax then
-            table.insert(lista, { id = id, nm = m.nm, tier = t,
-                since = tonumber(m.since) or 0 })
-        end
-    end
-    table.sort(lista, function(a, b)
-        if a.tier ~= b.tier then return a.tier < b.tier end
-        if a.since ~= b.since then return a.since > b.since end
-        return tostring(a.id) < tostring(b.id)
-    end)
-    return lista
-end
-
-local function recogerTanda(maximo)
-    if plantando then return end
-    if plantar then
-        resumenPlan = "Apaga 'Plantar automático' antes de recoger"
-        return
-    end
-    plantando = true
-    local ok, err = pcall(function()
-        local datos = misDatos()
-        local lista = listaRecoger(datos, tierRecoger)
-        local usar = math.min(#lista, maximo)
-        if usar <= 0 then
-            resumenPlan = "No hay minions de tier " .. tierRecoger .. " o menos"
-            return
-        end
-        local hechos, fallos = 0, 0
-        for i = 1, usar do
-            if not corriendo then break end
-            local e = lista[i]
-            local okP, okS, extra = pcall(servicio, "MinionVillageService",
-                "pickUpMinion", e.id)
-            if okP and okS == true then
+            if r[1] and not sigue then
                 hechos, fallos = hechos + 1, 0
                 resumenPlan = "Recogiendo " .. hechos .. "/" .. usar
             else
                 fallos = fallos + 1
-                local msg = okP and tostring(extra) or tostring(okS)
+                local msg = crudo ~= "" and crudo or "sin respuesta"
+                if r[1] and sigue then msg = msg .. " (sigue colocado)" end
                 warn(string.format("[Minions] pickUpMinion %s: %s", e.nm, msg))
                 resumenPlan = "Error: " .. msg
                 if fallos >= ERRORES_PLANTAR then
@@ -1364,6 +1301,135 @@ local function pedirRecoger()
     resumenPlan = "Se recogerán " .. n .. " (tier <= " .. tierRecoger
         .. "). Toca de nuevo en 8 s para confirmar"
 end
+
+-------------------------------------------------------------------
+-- POCIONES / POTENCIADORES (v13, SIN PROBAR)
+-- InventoryService:useItem(itemId, {use = cantidad}) -> "success", datos
+--                                                    | "error", mensaje
+-- datos.inventory.potion / .fruit [itemId], datos.activeBoosts[nombre] = seg.
+-- NO sé qué boost activa cada poción: tú lo rellenas tras "Listar".
+-- Arranca apagado, no se guarda, tiene límite y se apaga tras errores.
+-------------------------------------------------------------------
+local Poc = {
+    activo = false,
+    -- Rellena tras pulsar "Listar pociones". Ejemplo (nombres INVENTADOS):
+    -- { item = "luckPotion1", boost = "luck", segMin = 120, cantidad = 1 }
+    --   item     = clave en datos.inventory.potion / .fruit
+    --   boost    = nombre en datos.activeBoosts
+    --   segMin   = renueva cuando queden <= estos segundos (o no esté activo)
+    --   cantidad = cuántas usa cada vez
+    lista = {},
+    LIMITE = 20,       -- usos máximos por sesión
+    MAX_ERRORES = 3,   -- errores seguidos antes de apagar
+    PAUSA = 30,        -- segundos entre revisiones
+    usadas = 0, errores = 0,
+    resumen = "Pulsa 'Listar pociones'",
+}
+
+function Poc.describir(v)
+    if type(v) == "table" then
+        local ok, t = pcall(HttpService.JSONEncode, HttpService, v)
+        return ok and t or "table"
+    end
+    return tostring(v)
+end
+
+-- Solo lee y copia: inventario de pociones/frutas y boosts activos
+function Poc.listar()
+    local ok, err = pcall(function()
+        local datos = misDatos()
+        local out = { "== inventory.potion ==" }
+        for k, v in pairs((datos.inventory or {}).potion or {}) do
+            out[#out + 1] = tostring(k) .. " = " .. Poc.describir(v)
+        end
+        out[#out + 1] = "== inventory.fruit =="
+        for k, v in pairs((datos.inventory or {}).fruit or {}) do
+            out[#out + 1] = tostring(k) .. " = " .. Poc.describir(v)
+        end
+        out[#out + 1] = "== activeBoosts (seg) =="
+        for k, v in pairs(datos.activeBoosts or {}) do
+            out[#out + 1] = tostring(k) .. " = " .. Poc.describir(v)
+        end
+        out[#out + 1] = "== pausedBoosts =="
+        for k, v in pairs(datos.pausedBoosts or {}) do
+            out[#out + 1] = tostring(k) .. " = " .. Poc.describir(v)
+        end
+        local texto = table.concat(out, "\n")
+        print("[Minions] " .. texto)
+        if setclipboard then pcall(setclipboard, texto) end
+        Poc.resumen = "Lista impresa en /console y copiada"
+    end)
+    if not ok then
+        Poc.resumen = "Error: " .. tostring(err)
+        warn("[Minions] Pociones listar: " .. tostring(err))
+    end
+end
+
+-- Usa UNA entrada de Poc.lista. Devuelve true si el servidor dijo "success"
+function Poc.usar(e)
+    local r = table.pack(pcall(servicio, "InventoryService", "useItem",
+        e.item, { use = e.cantidad or 1 }))
+    if r[1] and r[2] == "success" then
+        Poc.usadas = Poc.usadas + (e.cantidad or 1)
+        Poc.errores = 0
+        Poc.resumen = "Usada " .. e.item .. " (total " .. Poc.usadas .. ")"
+        return true
+    end
+    Poc.errores = Poc.errores + 1
+    local partes = {}
+    for k = 2, r.n do partes[#partes + 1] = Poc.describir(r[k]) end
+    local msg = table.concat(partes, " | ")
+    warn(string.format("[Minions] useItem %s: pcall=%s | %s", e.item,
+        tostring(r[1]), msg))
+    Poc.resumen = "Error: " .. msg
+    return false
+end
+
+function Poc.tiene(e, datos)
+    local inv = datos.inventory or {}
+    return (inv.potion and inv.potion[e.item]) or (inv.fruit and inv.fruit[e.item])
+end
+
+function Poc.revisar()
+    local datos = misDatos()
+    for _, e in ipairs(Poc.lista) do
+        if not (Poc.activo and corriendo) then return end
+        if Poc.usadas >= Poc.LIMITE then
+            Poc.activo = false
+            Poc.resumen = "Límite de " .. Poc.LIMITE .. " usos alcanzado"
+            return
+        end
+        local quedan = tonumber((datos.activeBoosts or {})[e.boost]) or 0
+        if quedan <= (e.segMin or 120) then
+            if Poc.tiene(e, datos) then
+                Poc.usar(e)
+                if Poc.errores >= Poc.MAX_ERRORES then
+                    Poc.activo = false
+                    Poc.resumen = "Apagado por " .. Poc.errores .. " errores. " .. Poc.resumen
+                    return
+                end
+                task.wait(1.5)
+                datos = misDatos()
+            else
+                Poc.resumen = "No tienes " .. tostring(e.item)
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    while corriendo do
+        if Poc.activo then
+            local ok, err = pcall(Poc.revisar)
+            if not ok then
+                Poc.activo = false
+                Poc.resumen = "Error: " .. tostring(err)
+                warn("[Minions] Pociones: " .. tostring(err))
+            end
+        end
+        task.wait(Poc.PAUSA)
+    end
+end)
 
 -------------------------------------------------------------------
 -- DIAGNÓSTICO DE MATERIALES (¿por qué salen en 0?)
@@ -1494,7 +1560,7 @@ local ACENTO = Color3.fromRGB(88, 130, 255)
 local VERDE = Color3.fromRGB(46, 170, 96)
 local GRIS = Color3.fromRGB(70, 73, 88)
 local TEXTO = Color3.fromRGB(238, 240, 248)
-local ANCHO, ALTO = 300, 296 -- 8 pestañas
+local ANCHO, ALTO = 300, 328 -- 9 pestañas
 local ARCHIVO_UI = "rcu_ui_" .. tostring(game.PlaceId) .. ".json"
 
 local gui = Instance.new("ScreenGui")
@@ -1897,6 +1963,35 @@ boton(pPlantar, "Recoger 1 (prueba)", function()
 end)
 boton(pPlantar, "Recoger tanda (confirmar)", pedirRecoger)
 
+-- POCIONES
+do
+local pPoc = pagina("Pociones", 9)
+local ayudaPoc = fila(pPoc, "TextLabel")
+ayudaPoc.Size = UDim2.new(1, -6, 0, 58)
+ayudaPoc.TextSize = 12
+table.insert(refrescos, function() ayudaPoc.Text = Poc.resumen end)
+boton(pPoc, "1) Listar pociones", function() task.spawn(Poc.listar) end)
+boton(pPoc, "2) Usar 1 vez (prueba)", function()
+    task.spawn(function()
+        local e = Poc.lista[1]
+        if not e then
+            Poc.resumen = "Rellena Poc.lista en el script"
+            return
+        end
+        pcall(Poc.usar, e)
+    end)
+end)
+interruptor(pPoc, "Pociones automáticas", function() return Poc.activo end,
+    function()
+        if #Poc.lista == 0 then
+            Poc.resumen = "Rellena Poc.lista en el script"
+            return
+        end
+        Poc.activo = not Poc.activo
+        Poc.errores = 0
+    end)
+end
+
 -- AVISOS
 local pAvisos = pagina("Avisos", 6)
 local caja = fila(pAvisos, "TextBox")
@@ -1977,7 +2072,7 @@ if not okGui then
     gui.Parent = jugador:WaitForChild("PlayerGui")
 end
 
-print("[Minions] v12 cargado. Esquinas guardadas: " .. #esquinas)
+print("[Minions] v13 cargado. Esquinas guardadas: " .. #esquinas)
 
 -- ARRANQUE AUTOMÁTICO: 15 s de margen para cancelarlo
 if autoInicio then
