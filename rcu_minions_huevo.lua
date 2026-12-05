@@ -1,10 +1,10 @@
 --[[
-    RCU Minions v12
+    RCU Minions v13
     Recolectar + huevo con vigilante + premios + autoclick + Anti-AFK
     + mercado, aventuras, barriles y evolución. No toca "Pick Up".
     v11: plantar minions solo (pestaña Plantar) + diagnóstico de materiales.
-    v13: recoger muestra la respuesta cruda y verifica con datos; pestaña Pociones.
     v12: recoger minions puestos (pickUpMinion, con confirmación) + prioridad de tipos.
+    v13: diagnósticos: captura de argumentos de "Pick Up" + lista de huevos por precio.
     Usa los controladores del propio juego (huevo, clic, datos).
     Con "Iniciar solo al entrar" puede ir en la carpeta autoexec de Delta.
 ]]
@@ -1241,27 +1241,94 @@ local function plantarTanda(maximo, esAuto)
         for i = 1, usar do
             if not corriendo or (esAuto and not plantar) then break end
             local e = plan[i]
-            -- v13: guardo TODO lo que devuelve el servidor (sin suponer formato)
-            local r = table.pack(pcall(servicio, "MinionVillageService",
-                "pickUpMinion", e.id))
-            local partes = {}
-            for k = 2, r.n do partes[#partes + 1] = type(r[k]) .. ":" .. tostring(r[k]) end
-            local crudo = table.concat(partes, " | ")
-            task.wait(0.6) -- margen para que los datos se actualicen
-            local colocados = misDatos().minionVillagePlaced or {}
-            local sigue = colocados[e.id] ~= nil
-            if hechos + fallos == 0 then -- el primero siempre se imprime
-                print(string.format("[Minions] pickUp crudo: pcall=%s | %s | sigueColocado=%s | id=%s",
-                    tostring(r[1]), crudo, tostring(sigue), tostring(e.id)))
+            local okP, okS, extra = pcall(servicio, "MinionVillageService",
+                "placeMinion", e.id, e.x, e.z)
+            if okP and okS == true then
+                hechos, fallos = hechos + 1, 0
+                plantados = plantados + 1
+                resumenPlan = "Plantando " .. hechos .. "/" .. usar
+            else
+                fallos = fallos + 1
+                local msg = okP and tostring(extra) or tostring(okS)
+                warn(string.format("[Minions] placeMinion %s x=%d z=%d: %s",
+                    e.nm, e.x, e.z, msg))
+                resumenPlan = "Error: " .. msg
+                if fallos >= ERRORES_PLANTAR then
+                    if esAuto then plantar = false end
+                    resumenPlan = "Detenido por " .. fallos
+                        .. " errores. Último: " .. msg
+                    break
+                end
             end
-            if r[1] and not sigue then
+            pintar()
+            task.wait(PAUSA_PLANTAR)
+        end
+        if fallos < ERRORES_PLANTAR then
+            resumenPlan = "Tanda lista: " .. hechos .. " plantados"
+        end
+    end)
+    plantando = false
+    if not ok then
+        resumenPlan = "Error: " .. tostring(err)
+        warn("[Minions] Plantar: " .. tostring(err))
+        if esAuto then plantar = false end
+    end
+end
+
+-------------------------------------------------------------------
+-- RECOGER MINIONS PUESTOS (botón "Pick Up" del juego)
+-- MinionVillageService:pickUpMinion(idColocado) -> ok, mensaje
+-- Solo a mano, con confirmación, con límite y tier máximo.
+-- Empieza por los de menor tier y, entre iguales, por los más nuevos.
+-------------------------------------------------------------------
+local function listaRecoger(datos, tierMax)
+    local lista = {}
+    for id, m in pairs(datos.minionVillagePlaced or {}) do
+        local t = tierDe(m.nm)
+        if t <= tierMax then
+            table.insert(lista, { id = id, nm = m.nm, tier = t,
+                since = tonumber(m.since) or 0 })
+        end
+    end
+    table.sort(lista, function(a, b)
+        if a.tier ~= b.tier then return a.tier < b.tier end
+        if a.since ~= b.since then return a.since > b.since end
+        return tostring(a.id) < tostring(b.id)
+    end)
+    return lista
+end
+
+local function recogerTanda(maximo)
+    if plantando then return end
+    if plantar then
+        resumenPlan = "Apaga 'Plantar automático' antes de recoger"
+        return
+    end
+    plantando = true
+    local ok, err = pcall(function()
+        local datos = misDatos()
+        local lista = listaRecoger(datos, tierRecoger)
+        local usar = math.min(#lista, maximo)
+        if usar <= 0 then
+            resumenPlan = "No hay minions de tier " .. tierRecoger .. " o menos"
+            return
+        end
+        local hechos, fallos = 0, 0
+        for i = 1, usar do
+            if not corriendo then break end
+            local e = lista[i]
+            local okP, okS, extra = pcall(servicio, "MinionVillageService",
+                "pickUpMinion", e.id)
+            -- v13: solo cuenta como éxito un true; false/nil = fallo
+            if okP and okS == true then
                 hechos, fallos = hechos + 1, 0
                 resumenPlan = "Recogiendo " .. hechos .. "/" .. usar
             else
                 fallos = fallos + 1
-                local msg = crudo ~= "" and crudo or "sin respuesta"
-                if r[1] and sigue then msg = msg .. " (sigue colocado)" end
-                warn(string.format("[Minions] pickUpMinion %s: %s", e.nm, msg))
+                local msg = okP and (tostring(okS) .. ": " .. tostring(extra))
+                    or tostring(okS)
+                warn(string.format("[Minions] pickUpMinion %s (%s): %s",
+                    e.nm, tostring(e.id), msg))
                 resumenPlan = "Error: " .. msg
                 if fallos >= ERRORES_PLANTAR then
                     resumenPlan = "Detenido por " .. fallos
@@ -1303,135 +1370,6 @@ local function pedirRecoger()
 end
 
 -------------------------------------------------------------------
--- POCIONES / POTENCIADORES (v13, SIN PROBAR)
--- InventoryService:useItem(itemId, {use = cantidad}) -> "success", datos
---                                                    | "error", mensaje
--- datos.inventory.potion / .fruit [itemId], datos.activeBoosts[nombre] = seg.
--- NO sé qué boost activa cada poción: tú lo rellenas tras "Listar".
--- Arranca apagado, no se guarda, tiene límite y se apaga tras errores.
--------------------------------------------------------------------
-local Poc = {
-    activo = false,
-    -- Rellena tras pulsar "Listar pociones". Ejemplo (nombres INVENTADOS):
-    -- { item = "luckPotion1", boost = "luck", segMin = 120, cantidad = 1 }
-    --   item     = clave en datos.inventory.potion / .fruit
-    --   boost    = nombre en datos.activeBoosts
-    --   segMin   = renueva cuando queden <= estos segundos (o no esté activo)
-    --   cantidad = cuántas usa cada vez
-    lista = {},
-    LIMITE = 20,       -- usos máximos por sesión
-    MAX_ERRORES = 3,   -- errores seguidos antes de apagar
-    PAUSA = 30,        -- segundos entre revisiones
-    usadas = 0, errores = 0,
-    resumen = "Pulsa 'Listar pociones'",
-}
-
-function Poc.describir(v)
-    if type(v) == "table" then
-        local ok, t = pcall(HttpService.JSONEncode, HttpService, v)
-        return ok and t or "table"
-    end
-    return tostring(v)
-end
-
--- Solo lee y copia: inventario de pociones/frutas y boosts activos
-function Poc.listar()
-    local ok, err = pcall(function()
-        local datos = misDatos()
-        local out = { "== inventory.potion ==" }
-        for k, v in pairs((datos.inventory or {}).potion or {}) do
-            out[#out + 1] = tostring(k) .. " = " .. Poc.describir(v)
-        end
-        out[#out + 1] = "== inventory.fruit =="
-        for k, v in pairs((datos.inventory or {}).fruit or {}) do
-            out[#out + 1] = tostring(k) .. " = " .. Poc.describir(v)
-        end
-        out[#out + 1] = "== activeBoosts (seg) =="
-        for k, v in pairs(datos.activeBoosts or {}) do
-            out[#out + 1] = tostring(k) .. " = " .. Poc.describir(v)
-        end
-        out[#out + 1] = "== pausedBoosts =="
-        for k, v in pairs(datos.pausedBoosts or {}) do
-            out[#out + 1] = tostring(k) .. " = " .. Poc.describir(v)
-        end
-        local texto = table.concat(out, "\n")
-        print("[Minions] " .. texto)
-        if setclipboard then pcall(setclipboard, texto) end
-        Poc.resumen = "Lista impresa en /console y copiada"
-    end)
-    if not ok then
-        Poc.resumen = "Error: " .. tostring(err)
-        warn("[Minions] Pociones listar: " .. tostring(err))
-    end
-end
-
--- Usa UNA entrada de Poc.lista. Devuelve true si el servidor dijo "success"
-function Poc.usar(e)
-    local r = table.pack(pcall(servicio, "InventoryService", "useItem",
-        e.item, { use = e.cantidad or 1 }))
-    if r[1] and r[2] == "success" then
-        Poc.usadas = Poc.usadas + (e.cantidad or 1)
-        Poc.errores = 0
-        Poc.resumen = "Usada " .. e.item .. " (total " .. Poc.usadas .. ")"
-        return true
-    end
-    Poc.errores = Poc.errores + 1
-    local partes = {}
-    for k = 2, r.n do partes[#partes + 1] = Poc.describir(r[k]) end
-    local msg = table.concat(partes, " | ")
-    warn(string.format("[Minions] useItem %s: pcall=%s | %s", e.item,
-        tostring(r[1]), msg))
-    Poc.resumen = "Error: " .. msg
-    return false
-end
-
-function Poc.tiene(e, datos)
-    local inv = datos.inventory or {}
-    return (inv.potion and inv.potion[e.item]) or (inv.fruit and inv.fruit[e.item])
-end
-
-function Poc.revisar()
-    local datos = misDatos()
-    for _, e in ipairs(Poc.lista) do
-        if not (Poc.activo and corriendo) then return end
-        if Poc.usadas >= Poc.LIMITE then
-            Poc.activo = false
-            Poc.resumen = "Límite de " .. Poc.LIMITE .. " usos alcanzado"
-            return
-        end
-        local quedan = tonumber((datos.activeBoosts or {})[e.boost]) or 0
-        if quedan <= (e.segMin or 120) then
-            if Poc.tiene(e, datos) then
-                Poc.usar(e)
-                if Poc.errores >= Poc.MAX_ERRORES then
-                    Poc.activo = false
-                    Poc.resumen = "Apagado por " .. Poc.errores .. " errores. " .. Poc.resumen
-                    return
-                end
-                task.wait(1.5)
-                datos = misDatos()
-            else
-                Poc.resumen = "No tienes " .. tostring(e.item)
-            end
-        end
-    end
-end
-
-task.spawn(function()
-    while corriendo do
-        if Poc.activo then
-            local ok, err = pcall(Poc.revisar)
-            if not ok then
-                Poc.activo = false
-                Poc.resumen = "Error: " .. tostring(err)
-                warn("[Minions] Pociones: " .. tostring(err))
-            end
-        end
-        task.wait(Poc.PAUSA)
-    end
-end)
-
--------------------------------------------------------------------
 -- DIAGNÓSTICO DE MATERIALES (¿por qué salen en 0?)
 -- Compara lo que vende el mercado con lo que piden edificios/mejoras.
 -------------------------------------------------------------------
@@ -1466,6 +1404,480 @@ local function diagnosticoMateriales()
     local texto = table.concat(lineas, "\n")
     print("[Minions] Diagnóstico de materiales:\n" .. texto)
     if setclipboard then pcall(setclipboard, texto) end
+end
+
+-------------------------------------------------------------------
+-- v13: DIAGNÓSTICOS (captura de "Pick Up" + lista de huevos)
+-- Solo leen e imprimen: no cambian nada del juego, salvo el wrapper
+-- temporal de pickUpMinion durante la captura (se restaura solo).
+-- Todo va dentro de la tabla D13 (límite de 200 locals).
+-------------------------------------------------------------------
+local D13 = { captura = false, buscando = false }
+
+-- Campos que suelen contener el precio / la zona (solo para PRESENTAR)
+D13.PRECIO = { "price", "cost", "precio", "click", "require" }
+D13.ZONA = { "zone", "area", "world", "island", "location", "region",
+    "map", "pos", "cframe", "unlock" }
+
+function D13.corto(s, n)
+    s = tostring(s)
+    return #s > n and (s:sub(1, n) .. "...") or s
+end
+
+-- Pasa cualquier valor a texto tipo JSON sin fallar (Vector3, Instance,
+-- funciones, ciclos). prof = niveles máximos de tablas.
+function D13.volcar(v, prof, visto)
+    prof = prof or 3
+    local t = typeof(v)
+    if t == "string" then
+        return '"' .. (v:gsub('"', "'"):gsub("%c", " ")) .. '"'
+    elseif t == "number" or t == "boolean" or t == "nil" then
+        return tostring(v)
+    elseif t == "Instance" then
+        local ok, n = pcall(function() return v:GetFullName() end)
+        return "<" .. (ok and n or "Instance") .. ">"
+    elseif t ~= "table" then
+        return "<" .. t .. ":" .. tostring(v) .. ">"
+    end
+    visto = visto or {}
+    if visto[v] then return "<ciclo>" end
+    if prof <= 0 then return "{...}" end
+    visto[v] = true
+    local partes = {}
+    local largo = #v
+    local total = 0
+    for _ in pairs(v) do total = total + 1 end
+    if total == largo then -- lista
+        for i = 1, math.min(largo, 40) do
+            partes[i] = D13.volcar(v[i], prof - 1, visto)
+        end
+        if largo > 40 then partes[#partes + 1] = "...(+" .. (largo - 40) .. ")" end
+        visto[v] = nil
+        return "[" .. table.concat(partes, ",") .. "]"
+    end
+    local claves = {}
+    for k in pairs(v) do claves[#claves + 1] = k end
+    table.sort(claves, function(a, b) return tostring(a) < tostring(b) end)
+    for i, k in ipairs(claves) do
+        if i > 40 then
+            partes[#partes + 1] = "...(+" .. (#claves - 40) .. ")"
+            break
+        end
+        partes[#partes + 1] = '"' .. tostring(k) .. '":'
+            .. D13.volcar(v[k], prof - 1, visto)
+    end
+    visto[v] = nil
+    return "{" .. table.concat(partes, ",") .. "}"
+end
+
+-- Imprime líneas (cediendo de vez en cuando) y copia todo al portapapeles
+function D13.salida(lineas)
+    local texto = table.concat(lineas, "\n")
+    if setclipboard then pcall(setclipboard, texto) end
+    for i, s in ipairs(lineas) do
+        print("[Minions] " .. s)
+        if i % 20 == 0 then task.wait() end
+    end
+end
+
+-------------------------------------------------------------------
+-- TAREA 1b: una entrada COMPLETA de minionVillagePlaced en JSON
+-------------------------------------------------------------------
+function D13.verPuesto()
+    local datos = misDatos()
+    local L = {}
+    -- claves de los datos que mencionan "minion" (para ver dónde está cada cosa)
+    local otras = {}
+    for k, v in pairs(datos) do
+        if tostring(k):lower():find("minion", 1, true) then
+            local n = 0
+            if type(v) == "table" then for _ in pairs(v) do n = n + 1 end end
+            otras[#otras + 1] = string.format("%s (%s%s)", tostring(k),
+                typeof(v), type(v) == "table" and (" x" .. n) or "")
+        end
+    end
+    table.sort(otras)
+    L[#L + 1] = "Claves de los datos con 'minion': " .. table.concat(otras, ", ")
+    local puestos = datos.minionVillagePlaced
+    if type(puestos) ~= "table" then
+        L[#L + 1] = "minionVillagePlaced no es tabla: " .. typeof(puestos)
+        D13.salida(L)
+        return
+    end
+    -- primera entrada con el mismo orden que usa "recoger"
+    local id = (listaRecoger(datos, 99)[1] or {}).id
+    if id == nil then id = next(puestos) end
+    if id == nil then
+        L[#L + 1] = "No hay minions puestos"
+        D13.salida(L)
+        return
+    end
+    local entrada = puestos[id]
+    L[#L + 1] = string.format("Clave: %s | tipo=%s | largo=%d",
+        tostring(id), typeof(id), #tostring(id))
+    local ok, js = pcall(function() return HttpService:JSONEncode(entrada) end)
+    if ok then
+        L[#L + 1] = "Entrada (JSON): " .. js
+    else
+        L[#L + 1] = "Entrada (volcado propio, JSON falló): "
+            .. D13.volcar(entrada, 5)
+    end
+    D13.salida(L)
+    resumenPlan = "Entrada copiada (mira /console)"
+end
+
+-------------------------------------------------------------------
+-- TAREA 1c: capturar los argumentos del "Pick Up" nativo (ventana de s)
+-- 1) Wrapper temporal de MinionVillageService.pickUpMinion (imprime
+--    TODOS los argumentos con su tipo y llama al original).
+-- 2) Opcional: hook de __namecall solo para InvokeServer/FireServer,
+--    máx. 2 registros por remoto. El hook solo ENCOLA; no hace llamadas
+--    con ":" dentro (podría estropear getnamecallmethod).
+-- Al terminar se restaura todo.
+-------------------------------------------------------------------
+function D13.capturarPickUp(segundos)
+    if D13.captura then return end
+    D13.captura = true
+    segundos = segundos or 25
+    local regs, cola, conteo = {}, {}, {}
+    local activo = true
+    local svc, previo, wrapperPuesto = nil, nil, false
+    local viejo = nil
+
+    local function anotar(texto, marcado)
+        regs[#regs + 1] = { texto = texto, marcado = marcado }
+        print("[Minions] CAPTURA " .. (marcado and "[!] " or "") .. texto)
+    end
+
+    local function describir(a)
+        local partes = {}
+        for i = 1, a.n do
+            local v = a[i]
+            partes[i] = string.format("arg%d [%s] %s", i, typeof(v),
+                (svc ~= nil and v == svc) and "(el servicio: self)"
+                    or D13.corto(D13.volcar(v, 3), 200))
+        end
+        if a.n == 0 then return "(sin argumentos)" end
+        return table.concat(partes, " | ")
+    end
+
+    -- procesa lo que dejó el hook (fuera del hook)
+    local function vaciarCola()
+        while #cola > 0 do
+            local c = table.remove(cola, 1)
+            pcall(function()
+                local texto = string.format("%s:%s(%s)",
+                    c.remoto:GetFullName(), c.metodo, describir(c.args))
+                local bajo = texto:lower()
+                anotar(texto, bajo:find("minion", 1, true) ~= nil
+                    or bajo:find("pickup", 1, true) ~= nil)
+            end)
+        end
+    end
+
+    local function limpiar()
+        activo = false
+        if wrapperPuesto then
+            pcall(function() svc.pickUpMinion = previo end) -- nil = vuelve al original
+        end
+        if viejo then
+            local ok, err = pcall(hookmetamethod, game, "__namecall", viejo)
+            if not ok then
+                warn("[Minions] No pude restaurar el hook (queda pasivo): "
+                    .. tostring(err))
+            end
+        end
+    end
+
+    local ok, err = pcall(function()
+        -- 1) wrapper de pickUpMinion
+        local okW, errW = pcall(function()
+            svc = Knit().GetService("MinionVillageService")
+            local original = svc.pickUpMinion
+            if type(original) ~= "function" then
+                error("pickUpMinion es " .. typeof(original))
+            end
+            previo = rawget(svc, "pickUpMinion")
+            svc.pickUpMinion = function(...)
+                local a = table.pack(...)
+                pcall(function() anotar("pickUpMinion: " .. describir(a), true) end)
+                return original(...)
+            end
+            wrapperPuesto = true
+        end)
+        print("[Minions] Wrapper pickUpMinion: "
+            .. (okW and "puesto" or ("NO puesto: " .. tostring(errW))))
+
+        -- 2) hook de __namecall (solo InvokeServer / FireServer)
+        local okH, errH = pcall(function()
+            if not (hookmetamethod and getnamecallmethod) then
+                error("el ejecutor no tiene hookmetamethod/getnamecallmethod")
+            end
+            local envolver = newcclosure or function(f) return f end
+            viejo = hookmetamethod(game, "__namecall", envolver(function(self, ...)
+                if activo then
+                    local metodo = getnamecallmethod()
+                    if (metodo == "InvokeServer" or metodo == "FireServer")
+                        and not (checkcaller and checkcaller()) then
+                        local n = (conteo[self] or 0) + 1
+                        conteo[self] = n
+                        if n <= 2 then
+                            cola[#cola + 1] = { remoto = self, metodo = metodo,
+                                args = table.pack(...) }
+                        end
+                    end
+                end
+                return viejo(self, ...)
+            end))
+        end)
+        print("[Minions] Hook __namecall: "
+            .. (okH and "puesto" or ("NO puesto: " .. tostring(errH))))
+
+        -- ventana de captura
+        for restante = segundos, 1, -1 do
+            if not corriendo then break end
+            resumenPlan = "Capturando: quedan " .. restante
+                .. " s. Pulsa Pick Up del juego sobre UN minion"
+            pintar()
+            task.wait(1)
+            vaciarCola()
+        end
+    end)
+    limpiar()
+    pcall(vaciarCola)
+    if not ok then warn("[Minions] Captura: " .. tostring(err)) end
+
+    -- resultado: primero lo marcado (minion / pickup), luego lo demás
+    local L, otros = { "CAPTURA Pick Up: " .. #regs .. " registros" }, {}
+    for _, r in ipairs(regs) do
+        if r.marcado then L[#L + 1] = "[!] " .. r.texto
+        else otros[#otros + 1] = "    " .. r.texto end
+    end
+    if #L == 1 then
+        L[#L + 1] = "Nada marcado: el juego no pasó por el wrapper ni por un"
+            .. " remoto con 'minion' en el nombre"
+    end
+    for i = 1, math.min(#otros, 40) do L[#L + 1] = otros[i] end
+    D13.salida(L)
+    resumenPlan = "Captura lista: " .. #regs .. " registros (copiado)"
+    D13.captura = false
+end
+
+-------------------------------------------------------------------
+-- TAREA 2a: DIAGNÓSTICO DE HUEVOS (solo lee y lista)
+-- Busca módulos "egg" en ReplicatedStorage, los lista por precio de
+-- MAYOR a MENOR y busca dónde están en el mundo (tags / nombres).
+-------------------------------------------------------------------
+function D13.numero(v)
+    if type(v) == "number" then return v end
+    if type(v) == "string" then return tonumber(v) end
+    if type(v) == "table" then
+        for _, k in ipairs({ "am", "amount", "value", "Value", "Amount" }) do
+            if type(v[k]) == "number" then return v[k] end
+        end
+    end
+    return nil
+end
+
+-- Busca registros con un campo tipo "precio" (recursivo, poca profundidad)
+function D13.buscarHuevos(tbl, ruta, prof, salida, modulo)
+    for k, v in pairs(tbl) do
+        if type(v) == "table" then
+            local campo
+            for _, p in ipairs(D13.PRECIO) do
+                for nombre in pairs(v) do
+                    if not campo and type(nombre) == "string"
+                        and nombre:lower():find(p, 1, true) then
+                        campo = nombre
+                    end
+                end
+                if campo then break end
+            end
+            if campo then
+                salida[#salida + 1] = { clave = tostring(k), ruta = ruta,
+                    reg = v, campo = campo, modulo = modulo }
+            elseif prof > 0 then
+                D13.buscarHuevos(v, ruta .. tostring(k) .. "/", prof - 1,
+                    salida, modulo)
+            end
+        end
+    end
+end
+
+-- Ruta y posición de una instancia (si tiene)
+function D13.donde(o)
+    local ok, txt = pcall(function()
+        local pos
+        if o:IsA("Model") then pos = o:GetPivot().Position
+        elseif o:IsA("BasePart") then pos = o.Position
+        else
+            local p = o:FindFirstChildWhichIsA("BasePart", true)
+            pos = p and p.Position
+        end
+        return string.format("%s (%s) pos=%s", o:GetFullName(), o.ClassName,
+            pos and string.format("(%.1f, %.1f, %.1f)", pos.X, pos.Y, pos.Z)
+                or "?")
+    end)
+    return ok and txt or ("<error: " .. tostring(txt) .. ">")
+end
+
+function D13.diagHuevos()
+    if D13.buscando then return end
+    D13.buscando = true
+    local L, filas = {}, {}
+    local function add(s) L[#L + 1] = s end
+    local ok, err = pcall(function()
+        -- 0) controlador de huevos
+        local E = delJuego("EggController")
+        if E then
+            local okE, actual = pcall(function() return E:getCurrentEgg() end)
+            add("Huevo actual (getCurrentEgg): " .. tostring(okE and actual or "error"))
+            local fns, visto = {}, {}
+            local function juntar(t)
+                if type(t) ~= "table" then return end
+                for k, v in pairs(t) do
+                    if type(v) == "function" and not visto[k] then
+                        visto[k] = true
+                        fns[#fns + 1] = tostring(k)
+                    end
+                end
+            end
+            juntar(E)
+            local mt = getmetatable(E)
+            if type(mt) == "table" then juntar(mt.__index) end
+            table.sort(fns)
+            add("Funciones de EggController: " .. table.concat(fns, ", "))
+        end
+        local _, raiz = personaje()
+        if raiz then
+            local p = raiz.Position
+            add(string.format("Mi posición: (%.1f, %.1f, %.1f)", p.X, p.Y, p.Z))
+        end
+
+        -- 1) qué hay en Shared.List y módulos con "egg"
+        pcall(function()
+            local nombres = {}
+            for _, o in ipairs(ReplicatedStorage.Shared.List:GetChildren()) do
+                nombres[#nombres + 1] = o.Name
+            end
+            table.sort(nombres)
+            add("Shared.List contiene: " .. table.concat(nombres, ", "))
+        end)
+        local mods = {}
+        for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
+            if o:IsA("ModuleScript") and o.Name:lower():find("egg", 1, true) then
+                mods[#mods + 1] = o
+            end
+        end
+        add("Módulos 'egg' en ReplicatedStorage: " .. #mods)
+        for _, m in ipairs(mods) do add("  " .. m:GetFullName()) end
+        pcall(function()
+            for _, o in ipairs(jugador.PlayerScripts:GetDescendants()) do
+                if o:IsA("ModuleScript") and o.Name:lower():find("egg", 1, true) then
+                    add("  (cliente) " .. o:GetFullName())
+                end
+            end
+        end)
+
+        -- 2) leer cada módulo (máx. 10) y juntar los registros con precio
+        for i = 1, math.min(#mods, 10) do
+            local m = mods[i]
+            local okR, mod = pcall(require, m)
+            if not okR then
+                add("require(" .. m.Name .. ") falló: " .. tostring(mod))
+            elseif type(mod) ~= "table" then
+                add(m.Name .. " devuelve " .. typeof(mod))
+            else
+                local antes = #filas
+                D13.buscarHuevos(mod, "", 2, filas, m.Name)
+                if #filas == antes then
+                    add(m.Name .. ": no reconocí huevos. Forma: "
+                        .. D13.corto(D13.volcar(mod, 2), 500))
+                end
+            end
+        end
+
+        -- 3) ordenar por precio, de MAYOR a MENOR (sin número = al final)
+        for _, f in ipairs(filas) do
+            f.precio = D13.numero(f.reg[f.campo])
+            f.nm = f.reg.nm or f.reg.name or f.reg.Name or f.reg.displayName
+        end
+        table.sort(filas, function(a, b)
+            if (a.precio ~= nil) ~= (b.precio ~= nil) then return a.precio ~= nil end
+            if a.precio ~= b.precio then return a.precio > b.precio end
+            return a.clave < b.clave
+        end)
+        local conNumero = 0
+        for _, f in ipairs(filas) do if f.precio then conNumero = conNumero + 1 end end
+        add(string.format("HUEVOS (mayor precio primero): %d | con precio numérico: %d",
+            #filas, conNumero))
+        for i, f in ipairs(filas) do
+            local extra = {}
+            for campo, valor in pairs(f.reg) do
+                if type(campo) == "string" then
+                    local bajo = campo:lower()
+                    for _, z in ipairs(D13.ZONA) do
+                        if bajo:find(z, 1, true) then
+                            extra[#extra + 1] = campo .. "="
+                                .. D13.corto(D13.volcar(valor, 2), 70)
+                            break
+                        end
+                    end
+                end
+            end
+            table.sort(extra)
+            add(string.format("%d. id=%s | nm=%s | precio=%s (%s=%s) | %s%s | zona/pos: %s",
+                i, f.clave, tostring(f.nm), tostring(f.precio), f.campo,
+                D13.corto(D13.volcar(f.reg[f.campo], 2), 60), f.modulo,
+                f.ruta ~= "" and ("/" .. f.ruta) or "",
+                #extra > 0 and table.concat(extra, "; ") or "(el registro no trae)"))
+        end
+        if filas[1] then
+            add("ENTRADA COMPLETA del primero: "
+                .. D13.corto(D13.volcar(filas[1].reg, 4), 1500))
+        end
+
+        -- 4) dónde están en el mundo: tags con "egg"
+        for _, tag in ipairs(CollectionService:GetAllTags()) do
+            if tag:lower():find("egg", 1, true) then
+                local lista = CollectionService:GetTagged(tag)
+                add(string.format("Tag '%s': %d instancias", tag, #lista))
+                for i = 1, math.min(#lista, 25) do add("  " .. D13.donde(lista[i])) end
+            end
+        end
+        -- y por nombre en Workspace (id o nm del huevo), máx. 3 por huevo
+        local buscados = {}
+        for _, f in ipairs(filas) do
+            buscados[f.clave:lower()] = f.clave
+            if f.nm then buscados[tostring(f.nm):lower()] = f.clave end
+        end
+        local halladas, n, quienes = {}, 0, 0
+        for _, o in ipairs(workspace:GetDescendants()) do
+            n = n + 1
+            if n % 4000 == 0 then task.wait() end
+            local clave = buscados[o.Name:lower()]
+            if clave and (o:IsA("Model") or o:IsA("BasePart")) then
+                if not halladas[clave] then quienes = quienes + 1 end
+                halladas[clave] = (halladas[clave] or 0) + 1
+                if halladas[clave] <= 3 then
+                    add("Mundo: " .. clave .. " -> " .. D13.donde(o))
+                end
+            end
+        end
+        add(string.format("Workspace: %d instancias; huevos con coincidencia de nombre: %d"
+            .. " | StreamingEnabled=%s (los lejanos pueden no estar cargados)",
+            n, quienes, tostring(workspace.StreamingEnabled)))
+        local hijos = {}
+        for _, o in ipairs(workspace:GetChildren()) do
+            if #hijos < 60 then hijos[#hijos + 1] = o.Name end
+        end
+        add("Hijos de Workspace: " .. table.concat(hijos, ", "))
+    end)
+    if not ok then add("ERROR: " .. tostring(err)) end
+    D13.salida(L)
+    aviso = "Huevos: " .. #filas .. " (copiado al portapapeles)"
+    pintar()
+    D13.buscando = false
 end
 
 -- Bucles: cada tarea corre sola y un error no detiene las otras
@@ -1560,7 +1972,7 @@ local ACENTO = Color3.fromRGB(88, 130, 255)
 local VERDE = Color3.fromRGB(46, 170, 96)
 local GRIS = Color3.fromRGB(70, 73, 88)
 local TEXTO = Color3.fromRGB(238, 240, 248)
-local ANCHO, ALTO = 300, 328 -- 9 pestañas
+local ANCHO, ALTO = 300, 296 -- 8 pestañas
 local ARCHIVO_UI = "rcu_ui_" .. tostring(game.PlaceId) .. ".json"
 
 local gui = Instance.new("ScreenGui")
@@ -1804,6 +2216,10 @@ boton(granja, "Borrar esquinas", function()
     aviso = "Esquinas borradas"
 end)
 
+boton(granja, "Diagnóstico de huevos", function()
+    task.spawn(D13.diagHuevos)
+end)
+
 -- HUEVO
 local pHuevo = pagina("Huevo", 2)
 boton(pHuevo, function()
@@ -1962,35 +2378,14 @@ boton(pPlantar, "Recoger 1 (prueba)", function()
     task.spawn(function() recogerTanda(1) end)
 end)
 boton(pPlantar, "Recoger tanda (confirmar)", pedirRecoger)
-
--- POCIONES
-do
-local pPoc = pagina("Pociones", 9)
-local ayudaPoc = fila(pPoc, "TextLabel")
-ayudaPoc.Size = UDim2.new(1, -6, 0, 58)
-ayudaPoc.TextSize = 12
-table.insert(refrescos, function() ayudaPoc.Text = Poc.resumen end)
-boton(pPoc, "1) Listar pociones", function() task.spawn(Poc.listar) end)
-boton(pPoc, "2) Usar 1 vez (prueba)", function()
-    task.spawn(function()
-        local e = Poc.lista[1]
-        if not e then
-            Poc.resumen = "Rellena Poc.lista en el script"
-            return
-        end
-        pcall(Poc.usar, e)
-    end)
+boton(pPlantar, "Ver 1 minion puesto (JSON)", function()
+    task.spawn(D13.verPuesto)
 end)
-interruptor(pPoc, "Pociones automáticas", function() return Poc.activo end,
-    function()
-        if #Poc.lista == 0 then
-            Poc.resumen = "Rellena Poc.lista en el script"
-            return
-        end
-        Poc.activo = not Poc.activo
-        Poc.errores = 0
-    end)
-end
+boton(pPlantar, function()
+    return D13.captura and "Capturando..." or "Capturar Pick Up (25 s)"
+end, function()
+    task.spawn(D13.capturarPickUp, 25)
+end)
 
 -- AVISOS
 local pAvisos = pagina("Avisos", 6)
