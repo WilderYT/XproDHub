@@ -1665,8 +1665,8 @@ end
 
 -------------------------------------------------------------------
 -- TAREA 2a: DIAGNÓSTICO DE HUEVOS (solo lee y lista)
--- Busca módulos "egg" en ReplicatedStorage, los lista por precio de
--- MAYOR a MENOR y busca dónde están en el mundo (tags / nombres).
+-- Lee Shared.List.Pets.Eggs, lista por precio de
+-- MAYOR a MENOR y las posiciones de los modelos con tag "Egg".
 -------------------------------------------------------------------
 function D13.numero(v)
     if type(v) == "number" then return v end
@@ -1721,32 +1721,53 @@ function D13.donde(o)
     return ok and txt or ("<error: " .. tostring(txt) .. ">")
 end
 
+-- Posición de una instancia (Vector3 o nil)
+function D13.posDe(o)
+    local ok, p = pcall(function()
+        if o:IsA("Model") then return o:GetPivot().Position end
+        if o:IsA("BasePart") then return o.Position end
+        local b = o:FindFirstChildWhichIsA("BasePart", true)
+        return b and b.Position
+    end)
+    return ok and p or nil
+end
+
+-- Aridad de una función (nº de parámetros) si el ejecutor deja verla
+function D13.aridad(f)
+    local info = debug and debug.info
+    if not info then return "?" end
+    local ok, n, vararg = pcall(info, f, "a")
+    if not ok then return "?" end
+    return tostring(n) .. (vararg and "+..." or "")
+end
+
 function D13.diagHuevos()
     if D13.buscando then return end
     D13.buscando = true
     local L, filas = {}, {}
     local function add(s) L[#L + 1] = s end
     local ok, err = pcall(function()
-        -- 0) controlador de huevos
+        -- 0) EggController: aridad y getters sin argumentos (solo leen)
         local E = delJuego("EggController")
         if E then
-            local okE, actual = pcall(function() return E:getCurrentEgg() end)
-            add("Huevo actual (getCurrentEgg): " .. tostring(okE and actual or "error"))
-            local fns, visto = {}, {}
-            local function juntar(t)
-                if type(t) ~= "table" then return end
-                for k, v in pairs(t) do
-                    if type(v) == "function" and not visto[k] then
-                        visto[k] = true
-                        fns[#fns + 1] = tostring(k)
-                    end
+            local nombres = { "getCurrentEgg", "getClosestEgg", "getEggModel",
+                "getLuckyEggPosition", "getOpenParams", "canStartHatching",
+                "teleportToEgg", "openEgg" }
+            for _, n in ipairs(nombres) do
+                if type(E[n]) == "function" then
+                    add(string.format("EggController.%s: params=%s", n,
+                        D13.aridad(E[n])))
                 end
             end
-            juntar(E)
-            local mt = getmetatable(E)
-            if type(mt) == "table" then juntar(mt.__index) end
-            table.sort(fns)
-            add("Funciones de EggController: " .. table.concat(fns, ", "))
+            for _, n in ipairs({ "getCurrentEgg", "getClosestEgg",
+                "getLuckyEggPosition", "getOpenParams", "canStartHatching" }) do
+                if type(E[n]) == "function" and D13.aridad(E[n]) == "1" then
+                    local okC, r = pcall(E[n], E)
+                    add(string.format("PRUEBA %s() -> %s", n, okC
+                        and D13.corto(D13.volcar(r, 2), 200)
+                        or ("error: " .. tostring(r))))
+                end
+            end
         end
         local _, raiz = personaje()
         if raiz then
@@ -1754,53 +1775,33 @@ function D13.diagHuevos()
             add(string.format("Mi posición: (%.1f, %.1f, %.1f)", p.X, p.Y, p.Z))
         end
 
-        -- 1) qué hay en Shared.List y módulos con "egg"
-        pcall(function()
-            local nombres = {}
-            for _, o in ipairs(ReplicatedStorage.Shared.List:GetChildren()) do
-                nombres[#nombres + 1] = o.Name
-            end
-            table.sort(nombres)
-            add("Shared.List contiene: " .. table.concat(nombres, ", "))
-        end)
-        local mods = {}
-        for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
-            if o:IsA("ModuleScript") and o.Name:lower():find("egg", 1, true) then
-                mods[#mods + 1] = o
-            end
+        -- 1) lista de huevos del juego: Shared.List.Pets.Eggs
+        local mod = require(ReplicatedStorage.Shared.List.Pets.Eggs)
+        if type(mod) ~= "table" then
+            add("Pets.Eggs devuelve " .. typeof(mod))
+            return
         end
-        add("Módulos 'egg' en ReplicatedStorage: " .. #mods)
-        for _, m in ipairs(mods) do add("  " .. m:GetFullName()) end
-        pcall(function()
-            for _, o in ipairs(jugador.PlayerScripts:GetDescendants()) do
-                if o:IsA("ModuleScript") and o.Name:lower():find("egg", 1, true) then
-                    add("  (cliente) " .. o:GetFullName())
-                end
-            end
-        end)
-
-        -- 2) leer cada módulo (máx. 10) y juntar los registros con precio
-        for i = 1, math.min(#mods, 10) do
-            local m = mods[i]
-            local okR, mod = pcall(require, m)
-            if not okR then
-                add("require(" .. m.Name .. ") falló: " .. tostring(mod))
-            elseif type(mod) ~= "table" then
-                add(m.Name .. " devuelve " .. typeof(mod))
-            else
-                local antes = #filas
-                D13.buscarHuevos(mod, "", 2, filas, m.Name)
-                if #filas == antes then
-                    add(m.Name .. ": no reconocí huevos. Forma: "
-                        .. D13.corto(D13.volcar(mod, 2), 500))
-                end
+        local claves, total = {}, 0
+        for k in pairs(mod) do total = total + 1 claves[#claves + 1] = tostring(k) end
+        table.sort(claves)
+        add("Pets.Eggs: " .. total .. " entradas de primer nivel. Claves: "
+            .. D13.corto(table.concat(claves, ", "), 900))
+        D13.buscarHuevos(mod, "", 2, filas, "Pets.Eggs")
+        if #filas == 0 then
+            -- no reconocí campos de precio: enseñar la forma de 3 entradas
+            for i = 1, math.min(#claves, 3) do
+                add("Forma [" .. claves[i] .. "]: "
+                    .. D13.corto(D13.volcar(mod[claves[i]], 3), 700))
             end
         end
 
-        -- 3) ordenar por precio, de MAYOR a MENOR (sin número = al final)
+        -- 2) ordenar por precio, de MAYOR a MENOR (sin número = al final)
+        local precios = {}
         for _, f in ipairs(filas) do
             f.precio = D13.numero(f.reg[f.campo])
             f.nm = f.reg.nm or f.reg.name or f.reg.Name or f.reg.displayName
+            precios[f.clave] = f.precio
+            precios[f.clave:lower()] = f.precio
         end
         table.sort(filas, function(a, b)
             if (a.precio ~= nil) ~= (b.precio ~= nil) then return a.precio ~= nil end
@@ -1826,10 +1827,9 @@ function D13.diagHuevos()
                 end
             end
             table.sort(extra)
-            add(string.format("%d. id=%s | nm=%s | precio=%s (%s=%s) | %s%s | zona/pos: %s",
+            add(string.format("%d. id=%s | nm=%s | precio=%s (%s=%s) | zona/pos: %s",
                 i, f.clave, tostring(f.nm), tostring(f.precio), f.campo,
-                D13.corto(D13.volcar(f.reg[f.campo], 2), 60), f.modulo,
-                f.ruta ~= "" and ("/" .. f.ruta) or "",
+                D13.corto(D13.volcar(f.reg[f.campo], 2), 60),
                 #extra > 0 and table.concat(extra, "; ") or "(el registro no trae)"))
         end
         if filas[1] then
@@ -1837,41 +1837,58 @@ function D13.diagHuevos()
                 .. D13.corto(D13.volcar(filas[1].reg, 4), 1500))
         end
 
-        -- 4) dónde están en el mundo: tags con "egg"
-        for _, tag in ipairs(CollectionService:GetAllTags()) do
-            if tag:lower():find("egg", 1, true) then
-                local lista = CollectionService:GetTagged(tag)
-                add(string.format("Tag '%s': %d instancias", tag, #lista))
-                for i = 1, math.min(#lista, 25) do add("  " .. D13.donde(lista[i])) end
-            end
-        end
-        -- y por nombre en Workspace (id o nm del huevo), máx. 3 por huevo
-        local buscados = {}
-        for _, f in ipairs(filas) do
-            buscados[f.clave:lower()] = f.clave
-            if f.nm then buscados[tostring(f.nm):lower()] = f.clave end
-        end
-        local halladas, n, quienes = {}, 0, 0
-        for _, o in ipairs(workspace:GetDescendants()) do
-            n = n + 1
-            if n % 4000 == 0 then task.wait() end
-            local clave = buscados[o.Name:lower()]
-            if clave and (o:IsA("Model") or o:IsA("BasePart")) then
-                if not halladas[clave] then quienes = quienes + 1 end
-                halladas[clave] = (halladas[clave] or 0) + 1
-                if halladas[clave] <= 3 then
-                    add("Mundo: " .. clave .. " -> " .. D13.donde(o))
+        -- 3) PRUEBA de solo lectura: EggUtils.getEggCost con 3 formas de
+        --    argumentos, para los 2 primeros huevos (para ver qué devuelve)
+        pcall(function()
+            local U = require(ReplicatedStorage.Shared.Util.EggUtils)
+            for _, n in ipairs({ "getEggCost", "getBestEgg", "getCurrency" }) do
+                if type(U[n]) == "function" then
+                    add("EggUtils." .. n .. ": params=" .. D13.aridad(U[n]))
                 end
             end
+            if type(U.getEggCost) ~= "function" then return end
+            local datos = misDatos()
+            for i = 1, math.min(#filas, 2) do
+                local f = filas[i]
+                local formas = {
+                    { "(clave)", f.clave }, { "(registro)", f.reg },
+                    { "(datos, clave)", datos, f.clave },
+                }
+                for _, fm in ipairs(formas) do
+                    local okC, r = pcall(U.getEggCost, table.unpack(fm, 2))
+                    add(string.format("PRUEBA getEggCost%s [%s] -> %s", fm[1],
+                        f.clave, okC and D13.corto(D13.volcar(r, 2), 120)
+                            or ("error: " .. D13.corto(tostring(r), 100))))
+                end
+            end
+        end)
+
+        -- 4) huevos del mundo (tag "Egg") con precio si coincide el nombre
+        local mundo = {}
+        for _, o in ipairs(CollectionService:GetTagged("Egg")) do
+            local rel = (o:GetFullName():gsub("^Workspace%.Game%.Maps%.", ""))
+            local p = D13.posDe(o)
+            local attrs = {}
+            pcall(function() attrs = o:GetAttributes() end)
+            mundo[#mundo + 1] = { nombre = o.Name, rel = rel, pos = p,
+                precio = precios[o.Name] or precios[o.Name:lower()],
+                attrs = next(attrs) and D13.corto(D13.volcar(attrs, 2), 120) or "-" }
         end
-        add(string.format("Workspace: %d instancias; huevos con coincidencia de nombre: %d"
-            .. " | StreamingEnabled=%s (los lejanos pueden no estar cargados)",
-            n, quienes, tostring(workspace.StreamingEnabled)))
-        local hijos = {}
-        for _, o in ipairs(workspace:GetChildren()) do
-            if #hijos < 60 then hijos[#hijos + 1] = o.Name end
+        table.sort(mundo, function(a, b)
+            if (a.precio ~= nil) ~= (b.precio ~= nil) then return a.precio ~= nil end
+            if a.precio ~= b.precio then return a.precio > b.precio end
+            return a.rel < b.rel
+        end)
+        add("MUNDO: " .. #mundo .. " modelos con tag 'Egg' (precio si el nombre"
+            .. " coincide con la lista)")
+        for i, m in ipairs(mundo) do
+            add(string.format("%d. %s | precio=%s | pos=%s | attrs=%s", i, m.rel,
+                tostring(m.precio), m.pos and string.format("(%.1f, %.1f, %.1f)",
+                    m.pos.X, m.pos.Y, m.pos.Z) or "?", m.attrs))
         end
-        add("Hijos de Workspace: " .. table.concat(hijos, ", "))
+        for _, o in ipairs(CollectionService:GetTagged("bestEgg")) do
+            add("Tag 'bestEgg': " .. D13.donde(o))
+        end
     end)
     if not ok then add("ERROR: " .. tostring(err)) end
     D13.salida(L)
