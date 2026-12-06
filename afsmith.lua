@@ -1,9 +1,10 @@
 --[[
-    AFS Fase 0c - Datos del jugador, quests y captura por accion (SOLO LECTURA)
+    AFS Fase 1 - TP a zonas + auto train
     [OG] Anime Fighting Simulator (BlockZone)
-    A) PlayerDataClient.Data y Dictionaries.Quests (require de modulos de datos)
-    B) Captura de remotos agrupada por accion, con la respuesta del servidor
-    No dispara ningun remoto ni modifica nada del juego.
+    Teletransporta a la mejor zona de entrenamiento para el stat elegido y entrena.
+    Solo usa lo que el propio cliente hace: equipar con StatFunction (capturado),
+    correr/saltar normal y leer los datos del juego. Incluye captura de remotos y
+    volcado de quests (diagnostico para la Fase 2).
     Sin filtro de PlaceId a proposito: sirve tambien en las "dimensiones".
 ]]
 
@@ -340,11 +341,6 @@ function H.visible(d)
     return true
 end
 
--------------------------------------------------------------------
--- A) DATOS ESTATICOS DEL JUEGO (solo lectura)
--------------------------------------------------------------------
-local D = {}
-
 -- Busca una instancia por ruta "ReplicatedStorage.Carpeta.Modulo"
 function H.buscar(ruta)
     local obj = game
@@ -414,331 +410,6 @@ function H.volcar(sec, v, prof, sangria, visto, maxClaves)
     visto[v] = nil
 end
 
--- 1) TrainingZones: TODAS las zonas con todos sus atributos + resumen por stat
-function D.zonas(sec)
-    local carpeta = S.RS:FindFirstChild("TrainingZones")
-    if not carpeta then
-        H.add(sec, "(no existe ReplicatedStorage.TrainingZones)")
-        return
-    end
-    local zonas = {}
-    for _, z in ipairs(carpeta:GetChildren()) do
-        local attrs = z:GetAttributes()
-        local claves = {}
-        for k in pairs(attrs) do claves[#claves + 1] = k end
-        table.sort(claves)
-        local partes = {}
-        for _, k in ipairs(claves) do partes[#partes + 1] = k .. "=" .. H.valor(attrs[k]) end
-        local hijos = {}
-        for _, h in ipairs(z:GetChildren()) do
-            hijos[#hijos + 1] = h.Name .. "(" .. h.ClassName
-                .. (H.es(h, "ValueBase") and ("=" .. H.valor(h.Value)) or "") .. ")"
-        end
-        H.add(sec, "[" .. z.ClassName .. "] " .. z.Name .. " | " .. table.concat(partes, " ")
-            .. (#hijos > 0 and (" | hijos: " .. table.concat(hijos, ", ")) or ""))
-        zonas[#zonas + 1] = { nombre = z.Name, attrs = attrs }
-    end
-
-    H.add(sec, "-- RESUMEN por Stat (ordenado por Requires)")
-    local porStat = {}
-    for _, z in ipairs(zonas) do
-        local st = tostring(z.attrs.Stat or "?")
-        porStat[st] = porStat[st] or {}
-        table.insert(porStat[st], z)
-    end
-    local stats = {}
-    for st in pairs(porStat) do stats[#stats + 1] = st end
-    table.sort(stats)
-    for _, st in ipairs(stats) do
-        local lista = porStat[st]
-        table.sort(lista, function(a, b)
-            return (tonumber(a.attrs.Requires) or 0) < (tonumber(b.attrs.Requires) or 0)
-        end)
-        H.add(sec, st .. ":")
-        for _, z in ipairs(lista) do
-            local p = z.attrs.Position
-            H.add(sec, "   req=" .. tostring(z.attrs.Requires) .. " x" .. tostring(z.attrs.Multiply)
-                .. " " .. z.nombre .. (p and (" @" .. H.valor(p)) or ""))
-        end
-    end
-
-    -- Objetos de Workspace con el mismo nombre que cada zona
-    H.add(sec, "-- Objetos de Workspace con el mismo nombre que la zona (hasta 3 por zona)")
-    local buscar = {}
-    for _, z in ipairs(zonas) do buscar[z.nombre:lower()] = {} end
-    local function nombreMinus(d) return d.Name:lower() end
-    for idx, d in ipairs(workspace:GetDescendants()) do
-        if idx % 2000 == 0 then task.wait() end
-        local ok, nm = pcall(nombreMinus, d)
-        if ok and buscar[nm] and #buscar[nm] < 3
-            and (H.es(d, "PVInstance") or d.ClassName == "Folder") then
-            table.insert(buscar[nm], d)
-        end
-    end
-    local impresos = {}
-    for _, z in ipairs(zonas) do
-        local k = z.nombre:lower()
-        if not impresos[k] then
-            impresos[k] = true
-            local objs = buscar[k]
-            if #objs == 0 then
-                H.add(sec, z.nombre .. " -> (sin coincidencia por nombre)")
-            else
-                for _, o in ipairs(objs) do
-                    H.add(sec, z.nombre .. " -> " .. H.ruta(o) .. " | " .. H.posTexto(o)
-                        .. " | " .. H.etiquetas(o, false))
-                end
-            end
-        end
-    end
-end
-
--- 2) Modulos de DATOS del juego (diccionarios/configs) leidos con require.
--- Solo modulos de datos y los 3 modulos de cliente que el juego ya cargo.
-local MODULOS = {
-    { "ReplicatedStorage.Dictionaries.Stats", 4, 250 },
-    { "ReplicatedStorage.Dictionaries.Quests", 4, 900 },
-    { "ReplicatedStorage.Dictionaries.NPCs", 3, 400 },
-    { "ReplicatedStorage.Dictionaries.TalkTo", 3, 300 },
-    { "ReplicatedStorage.Dictionaries.Classes", 3, 250 },
-    { "ReplicatedStorage.RSPackage.Modules.StatsData", 3, 200 },
-    { "ReplicatedStorage.RSPackage.Modules.QuestModule", 2, 150 },
-    { "ReplicatedStorage.RSPackage.Modules.NPCData", 2, 200 },
-    { "ReplicatedStorage.RSPackage.Modules.ClassModule", 2, 150 },
-    { "ReplicatedStorage.RSPackage.Modules.InZone", 1, 60 },
-    { "ReplicatedStorage.Utilities.Zones", 1, 60 },
-    { "ReplicatedStorage.Configs.Places", 3, 120 },
-    { "ReplicatedStorage.Configs.Calculations", 2, 120 },
-    { "ReplicatedStorage.Constants.Attributes", 2, 120 },
-    { "ReplicatedStorage.Constants.Tags", 2, 80 },
-    { "ReplicatedStorage.Client.Game.Interface.PlayerDataClient", 2, 150 },
-    { "ReplicatedStorage.Client.Game.Interface.QuestClient", 1, 60 },
-    { "ReplicatedStorage.Client.Game.Interface.StatModuleClient", 1, 60 },
-}
-
-function D.modulos(lista)
-    for _, m in ipairs(MODULOS) do
-        local sec = H.seccion("MODULO " .. m[1]:gsub("^ReplicatedStorage%.", "RS."), m[3])
-        lista[#lista + 1] = sec
-        local obj = H.buscar(m[1])
-        if not obj then
-            H.add(sec, "(no encontrado)")
-        elseif not H.es(obj, "ModuleScript") then
-            H.add(sec, "(no es ModuleScript: " .. obj.ClassName .. ")")
-        else
-            local ok, res = H.requerir(obj)
-            if not ok then
-                H.add(sec, "ERROR al requerir: " .. H.corto(res, 200))
-            elseif type(res) == "table" then
-                H.volcar(sec, res, m[2], "", {}, 60)
-            else
-                H.add(sec, "devuelve " .. typeof(res) .. ": " .. H.valor(res))
-            end
-        end
-        task.wait()
-    end
-end
-
--- 3) Texto y estado de la GUI de quests y stats (hazlo con una quest activa)
-local PANTALLAS_QUEST = {
-    "QuestTracker",
-    "Main.Category.Frames.Quests",
-    "Main.Category.Frames.Stats.Container.PlayerDetails",
-}
-
-function D.guiQuests(sec)
-    for _, ruta in ipairs(PANTALLAS_QUEST) do
-        local obj = pantallas
-        for parte in ruta:gmatch("[^%.]+") do
-            obj = obj and obj:FindFirstChild(parte)
-        end
-        if not obj then
-            H.add(sec, "## " .. ruta .. " (no existe)")
-        else
-            H.add(sec, "## " .. ruta .. " (" .. obj.ClassName .. ") visible=" .. tostring(H.visible(obj)))
-            local prefijo = H.ruta(obj) .. "."
-            local n = 0
-            for _, d in ipairs(obj:GetDescendants()) do
-                n = n + 1
-                if n > 160 then
-                    H.add(sec, "   ... mas descendientes sin listar")
-                    break
-                end
-                local r = H.ruta(d)
-                if r:sub(1, #prefijo) == prefijo then r = r:sub(#prefijo + 1) end
-                local texto = ""
-                local c = d.ClassName
-                if c == "TextLabel" or c == "TextButton" or c == "TextBox" then
-                    texto = " = \"" .. H.corto(d.Text, 80) .. "\""
-                end
-                H.add(sec, "   " .. (H.visible(d) and "" or "[oculto] ") .. r .. " (" .. c .. ")" .. texto)
-            end
-        end
-    end
-end
-
--- 4) Opcional y lento: busca en memoria tablas con claves Strength y Durability
-local function pareceStats(t)
-    return rawget(t, "Strength") ~= nil and rawget(t, "Durability") ~= nil
-end
-
-function D.gcStats(sec)
-    if not getgc then
-        H.add(sec, "(este executor no tiene getgc)")
-        return
-    end
-    local ok, lista = pcall(getgc, true)
-    if not ok then
-        H.add(sec, "getgc fallo: " .. tostring(lista))
-        return
-    end
-    H.add(sec, "Objetos en getgc: " .. #lista)
-    local halladas = 0
-    for idx, t in ipairs(lista) do
-        if idx % 20000 == 0 then task.wait() end
-        if type(t) == "table" then
-            local okT, es = pcall(pareceStats, t)
-            if okT and es then
-                halladas = halladas + 1
-                if halladas <= 6 then
-                    H.add(sec, "-- tabla #" .. halladas)
-                    H.volcar(sec, t, 3, "  ", {}, 40)
-                end
-            end
-        end
-    end
-    H.add(sec, "Tablas con Strength y Durability: " .. halladas)
-end
-
--------------------------------------------------------------------
--- 5) Fase 0c: datos del jugador y quests
--------------------------------------------------------------------
-function H.json(v, prof, max)
-    local ok, s = pcall(function() return S.Http:JSONEncode(H.plano(v, prof)) end)
-    return H.corto(ok and s or tostring(v), max)
-end
-
-local PATRONES_DATA = {
-    "strength", "durability", "chakra", "sword", "agility", "speed", "slayer", "yen",
-    "quest", "stat", "power", "master", "total", "boost", "kill", "tier",
-}
-
--- PlayerDataClient.Data: todas las claves + detalle de las de stats/quests
-function D.datosJugador(sec)
-    local obj = H.buscar("ReplicatedStorage.Client.Game.Interface.PlayerDataClient")
-    if not obj then
-        H.add(sec, "(no encontrado)")
-        return
-    end
-    local ok, res = H.requerir(obj)
-    if not ok or type(res) ~= "table" then
-        H.add(sec, "ERROR: " .. H.corto(res, 200))
-        return
-    end
-    H.add(sec, "-- Claves de primer nivel del modulo")
-    for k, v in pairs(res) do H.add(sec, "  " .. tostring(k) .. " : " .. typeof(v)) end
-    local data = rawget(res, "Data")
-    if type(data) ~= "table" then
-        H.add(sec, "(res.Data no es una tabla)")
-        return
-    end
-    H.add(sec, "-- Data: TODAS las claves (nivel 1)")
-    H.volcar(sec, data, 0, "  ", {}, 300)
-    H.add(sec, "-- Data: detalle de claves de stats / quests / poder")
-    local claves = {}
-    for k in pairs(data) do claves[#claves + 1] = k end
-    table.sort(claves, function(a, b) return tostring(a) < tostring(b) end)
-    for _, k in ipairs(claves) do
-        local nm = tostring(k):lower()
-        for _, p in ipairs(PATRONES_DATA) do
-            if nm:find(p, 1, true) then
-                local v = rawget(data, k)
-                H.add(sec, "## " .. tostring(k))
-                if type(v) == "table" then
-                    H.volcar(sec, v, 4, "  ", {}, 80)
-                else
-                    H.add(sec, "  = " .. H.valor(v))
-                end
-                break
-            end
-        end
-    end
-end
-
--- Dictionaries.Quests: una linea por quest + un ejemplo detallado de cada Type
-function D.quests(sTipos, sLista)
-    local obj = H.buscar("ReplicatedStorage.Dictionaries.Quests")
-    local ok, res = H.requerir(obj)
-    if not ok or type(res) ~= "table" then
-        H.add(sTipos, "ERROR: " .. H.corto(res, 200))
-        return
-    end
-    local Q = rawget(res, "Quests")
-    if type(Q) ~= "table" then
-        H.add(sTipos, "(sin clave Quests)")
-        return
-    end
-    local npcs = {}
-    for nombre, t in pairs(Q) do
-        if type(t) == "table" then npcs[#npcs + 1] = nombre end
-    end
-    table.sort(npcs, function(a, b) return tostring(a) < tostring(b) end)
-
-    local ejemplos, cuenta, orden = {}, {}, {}
-    H.add(sLista, "-- NPC n [Tipo] Titulo | boss | details | awards | npc")
-    for _, npc in ipairs(npcs) do
-        local t = Q[npc]
-        local reqTxt = ""
-        local req = rawget(t, "Requirements")
-        if type(req) == "table" then
-            local fq = rawget(req, "FinishQuest")
-            if type(fq) == "table" then
-                reqTxt = " | requiere quest de " .. tostring(fq[1]) .. " #" .. tostring(fq[2])
-            end
-        end
-        local ns = {}
-        for k, q in pairs(t) do
-            if type(k) == "number" and type(q) == "table" then ns[#ns + 1] = k end
-        end
-        table.sort(ns)
-        H.add(sLista, "## " .. tostring(npc) .. " (" .. #ns .. " quests)" .. reqTxt)
-        for _, n in ipairs(ns) do
-            local q = t[n]
-            local tp = tostring(rawget(q, "Type"))
-            if not ejemplos[tp] then
-                ejemplos[tp] = { npc = npc, n = n, q = q }
-                orden[#orden + 1] = tp
-                cuenta[tp] = 0
-            end
-            cuenta[tp] = cuenta[tp] + 1
-            local nombreNpc = rawget(q, "NPCName")
-            H.add(sLista, string.format("%s %s [%s] %s | boss=%s | details=%s | awards=%s%s",
-                tostring(npc), tostring(n), tp, tostring(rawget(q, "Title")),
-                tostring(rawget(q, "Boss")), H.json(rawget(q, "Details"), 4, 200),
-                H.json(rawget(q, "Awards"), 3, 120),
-                nombreNpc and (" | npc=" .. tostring(nombreNpc)) or ""))
-        end
-    end
-
-    H.add(sTipos, "-- Tipos de quest y cuantas hay")
-    for _, tp in ipairs(orden) do H.add(sTipos, tp .. ": " .. cuenta[tp]) end
-    for _, tp in ipairs(orden) do
-        local e = ejemplos[tp]
-        H.add(sTipos, "## Ejemplo de " .. tp .. " (" .. tostring(e.npc) .. " #" .. tostring(e.n) .. ")")
-        H.volcar(sTipos, e.q, 6, "  ", {}, 40)
-    end
-
-    local okC, cl = H.requerir(H.buscar("ReplicatedStorage.Dictionaries.Classes"))
-    if okC and type(cl) == "table" then
-        local cls = rawget(cl, "Classes")
-        local c1 = type(cls) == "table" and rawget(cls, 1) or nil
-        local dq = type(c1) == "table" and rawget(c1, "DailyQuests") or nil
-        if type(dq) == "table" then
-            H.add(sTipos, "## Daily quests de la clase 1 (Fighter)")
-            H.volcar(sTipos, dq, 4, "  ", {}, 40)
-        end
-    end
-end
 
 
 -------------------------------------------------------------------
@@ -844,7 +515,7 @@ end
 local barra = crear("TextLabel", ventana, {
     Size = UDim2.new(1, -40, 0, 34), Position = UDim2.fromOffset(12, 0),
     BackgroundTransparency = 1, TextColor3 = TEXTO, TextSize = 15,
-    Font = Enum.Font.GothamBold, Text = "AFS Fase 0c",
+    Font = Enum.Font.GothamBold, Text = "AFS Fase 1",
     TextXAlignment = Enum.TextXAlignment.Left, Active = true,
 })
 local cerrarVista = crear("TextButton", ventana, {
@@ -992,60 +663,9 @@ function U.cerrarTrozos(etiqueta, trozos, archivo)
     return ok and archivo or nil
 end
 
--------------------------------------------------------------------
--- A) GENERAR DATOS
--------------------------------------------------------------------
 CONFIG.duraciones = { 45, 90, 120 }
 CONFIG.duracion = 90
-E.usarGC = false
-E.estadoDump = "Listo. Con tu quest activa, pulsa 'Generar datos'."
-
-local function generarDatos()
-    if E.generando then return end
-    E.generando = true
-    task.spawn(function()
-        local ok, err = pcall(function()
-            local t0 = os.clock()
-            local sJug = H.seccion("PLAYERDATACLIENT.DATA", 700)
-            local sQT = H.seccion("QUESTS TIPOS Y DAILY", 500)
-            local sQL = H.seccion("QUESTS UNA LINEA POR QUEST", 1200)
-            local sGui = H.seccion("GUI QUESTS Y STATS", 400)
-            local secs = { sJug, sQT, sQL, sGui }
-            local pasos = {
-                { "Datos del jugador", function() D.datosJugador(sJug) end, sJug },
-                { "Quests", function() D.quests(sQT, sQL) end, sQT },
-                { "GUI de quests y stats", function() D.guiQuests(sGui) end, sGui },
-            }
-            for i, p in ipairs(pasos) do
-                if not corriendo then return end
-                E.estadoDump = "Generando " .. i .. "/" .. #pasos .. ": " .. p[1]
-                pintar()
-                task.wait()
-                local okP, errP = pcall(p[2])
-                if not okP then H.add(p[3], "ERROR en esta seccion: " .. tostring(errP)) end
-            end
-
-            local trozos = {}
-            for _, sec in ipairs(secs) do
-                local lineas = {}
-                for _, l in ipairs(sec.lineas) do lineas[#lineas + 1] = l end
-                if sec.truncado then
-                    lineas[#lineas + 1] = "[... cortado: limite de " .. sec.max .. " lineas]"
-                end
-                for _, t in ipairs(H.trocear(sec.titulo, lineas)) do
-                    trozos[#trozos + 1] = t
-                end
-            end
-            E.archivoDump = U.cerrarTrozos("datos2", trozos, "afs_datos2_" .. PID .. ".txt")
-            U.listaTrozos("Datos", trozos)
-            E.estadoDump = string.format("Listo: %d trozos en %.0f s.", #trozos, os.clock() - t0)
-                .. (E.archivoDump and (" Archivo: " .. E.archivoDump) or " Sin writefile.")
-        end)
-        if not ok then E.estadoDump = "Error: " .. tostring(err) end
-        E.generando = false
-        pintar()
-    end)
-end
+CONFIG.muestras = 12
 
 -------------------------------------------------------------------
 -- B) CAPTURA DE REMOTOS v2
@@ -1251,6 +871,412 @@ local function iniciarCaptura()
     end)
 end
 
+
+-------------------------------------------------------------------
+-- FASE 1: TP A ZONAS + AUTO TRAIN
+-- Datos usados (todos vistos en el diagnostico):
+--  * Valor de cada stat:  PlayerDataClient.Data.Stats[stat][1]
+--  * Zonas: ReplicatedStorage.TrainingZones (Stat, Requires, Multiply, Position)
+--  * Equipar Strength/Durability/Chakra: StatFunction:InvokeServer("Stat", stat)
+--    (capturado tal cual lo manda el cliente)
+--  * Speed = correr, Agility = saltar (confirmado: movimiento normal)
+-------------------------------------------------------------------
+local ARCHIVO_CFG = "afs_cfg_" .. PID .. ".json"
+local STATS = { "Strength", "Durability", "Chakra", "Speed", "Agility" }
+local EQUIPAR = { Strength = true, Durability = true, Chakra = true }
+local VENTANA = 25     -- segundos sin ganancia antes de reintentar / cambiar de zona
+local REEVALUAR = 10   -- cada cuantos segundos se busca una zona mejor
+local AMPLITUD = 12    -- studs de ida y vuelta al entrenar Speed
+
+local A = {
+    activo = false, stat = "Strength", zona = nil, zonas = {}, fallidas = {},
+    estado = "Apagado.", sinGanar = 0, espera = 0, base = 0, tBase = 0,
+    v0 = nil, t0 = 0, destino = 1, ultimaEval = 0,
+}
+
+pcall(function()
+    if isfile and isfile(ARCHIVO_CFG) then
+        local d = S.Http:JSONDecode(readfile(ARCHIVO_CFG))
+        for _, s in ipairs(STATS) do
+            if d.stat == s then A.stat = s end
+        end
+    end
+end)
+
+local function guardarCfg()
+    if not writefile then return end
+    pcall(function()
+        writefile(ARCHIVO_CFG, S.Http:JSONEncode({ stat = A.stat }))
+    end)
+end
+
+local function fmt(n)
+    local sufijos = { "", "k", "M", "B", "T", "Qa", "Qi" }
+    local i = 1
+    while n >= 1000 and i < #sufijos do
+        n = n / 1000
+        i = i + 1
+    end
+    return string.format("%.2f%s", n, sufijos[i])
+end
+
+-- PlayerDataClient ya lo cargo el juego; se lee una vez y se guarda
+local pdc = nil
+local function datos()
+    if not pdc then
+        local obj = H.buscar("ReplicatedStorage.Client.Game.Interface.PlayerDataClient")
+        if not obj then return nil end
+        local ok, res = H.requerir(obj)
+        if not ok or type(res) ~= "table" then return nil end
+        pdc = res
+    end
+    local d = rawget(pdc, "Data")
+    if type(d) == "table" then return d end
+    return nil
+end
+
+local function leerStat(nombre)
+    local d = datos()
+    if not d then return nil end
+    local st = rawget(d, "Stats")
+    if type(st) ~= "table" then return nil end
+    local s = rawget(st, nombre)
+    if type(s) ~= "table" then return nil end
+    return tonumber(rawget(s, 1))
+end
+
+local function leerZonas()
+    local zonas = {}
+    local carpeta = S.RS:FindFirstChild("TrainingZones")
+    if not carpeta then return zonas end
+    for _, z in ipairs(carpeta:GetChildren()) do
+        local pos = z:GetAttribute("Position")
+        local st = z:GetAttribute("Stat")
+        if typeof(pos) == "Vector3" and type(st) == "string" then
+            zonas[#zonas + 1] = {
+                nombre = z.Name, stat = st, pos = pos,
+                req = tonumber(z:GetAttribute("Requires")) or math.huge,
+                mult = tonumber(z:GetAttribute("Multiply")) or 1,
+            }
+        end
+    end
+    return zonas
+end
+
+-- La zona de mayor Multiply cuyo Requires ya cumples (y que no haya fallado)
+local function mejorZona(stat, valor)
+    local mejor = nil
+    for _, z in ipairs(A.zonas) do
+        if z.stat == stat and z.req <= valor and not A.fallidas[z.nombre .. "|" .. stat] then
+            if not mejor or z.mult > mejor.mult then mejor = z end
+        end
+    end
+    return mejor
+end
+
+local function teletransportar(pos)
+    local _, r = H.personaje()
+    if not r then return false end
+    r.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
+    r.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    return true
+end
+
+local function equipar(stat)
+    if not EQUIPAR[stat] then return end
+    task.spawn(function()
+        pcall(function()
+            local rem = H.buscar("ReplicatedStorage.RSPackage.Events.StatFunction")
+            if rem then rem:InvokeServer("Stat", stat) end
+        end)
+    end)
+end
+
+local function reiniciarSesion()
+    A.zona = nil
+    A.fallidas = {}
+    A.sinGanar = 0
+    A.v0 = nil
+    A.ultimaEval = 0
+    A.espera = 0
+end
+
+local function paso()
+    local h, r = H.personaje()
+    if not r then
+        A.estado = "Esperando al personaje..."
+        return
+    end
+    local ahora = os.clock()
+    if ahora < A.espera then return end
+
+    local v = leerStat(A.stat)
+    if not v then
+        A.estado = "No puedo leer " .. A.stat .. " (PlayerDataClient)."
+        return
+    end
+    if #A.zonas == 0 then A.zonas = leerZonas() end
+    if not A.v0 then
+        A.v0, A.t0 = v, ahora
+    end
+
+    -- elegir (o revisar) zona
+    if not A.zona or ahora - A.ultimaEval >= REEVALUAR then
+        A.ultimaEval = ahora
+        local mejor = mejorZona(A.stat, v)
+        if not mejor then
+            A.zona = nil
+            A.estado = "Sin zona valida para " .. A.stat .. " (" .. fmt(v) .. "). Mira la pestana Info."
+            return
+        end
+        if mejor ~= A.zona then
+            A.zona = mejor
+            teletransportar(mejor.pos)
+            equipar(A.stat)
+            A.sinGanar = 0
+            A.base, A.tBase = v, ahora
+            A.espera = ahora + 1.5
+            A.estado = "TP a " .. mejor.nombre .. " (x" .. mejor.mult .. ")"
+            return
+        end
+    end
+
+    -- mantenerse en la zona (muerte, empujon, etc.)
+    if (r.Position - A.zona.pos).Magnitude > 60 then
+        teletransportar(A.zona.pos)
+        equipar(A.stat)
+        A.espera = ahora + 1.5
+        return
+    end
+
+    -- movimiento normal segun el stat
+    if A.stat == "Speed" then
+        local c = A.zona.pos
+        local objetivo = c + Vector3.new(A.destino * AMPLITUD, 0, 0)
+        local dx = r.Position.X - objetivo.X
+        local dz = r.Position.Z - objetivo.Z
+        if math.sqrt(dx * dx + dz * dz) < 4 then
+            A.destino = -A.destino
+            objetivo = c + Vector3.new(A.destino * AMPLITUD, 0, 0)
+        end
+        h:MoveTo(objetivo)
+    elseif A.stat == "Agility" then
+        h.Jump = true
+    end
+
+    -- comprobar que de verdad sube
+    if v > A.base then
+        A.base, A.tBase, A.sinGanar = v, ahora, 0
+    elseif ahora - A.tBase >= VENTANA then
+        A.tBase = ahora
+        A.sinGanar = A.sinGanar + 1
+        if A.sinGanar == 1 then
+            equipar(A.stat)
+            teletransportar(A.zona.pos)
+        else
+            A.fallidas[A.zona.nombre .. "|" .. A.stat] = true
+            A.zona = nil
+            A.sinGanar = 0
+        end
+    end
+
+    local minutos = math.max((ahora - A.t0) / 60, 1 / 60)
+    A.estado = string.format("%s %s | %s x%s | +%s/min%s", A.stat, fmt(v), A.zona and A.zona.nombre or "?",
+        tostring(A.zona and A.zona.mult or "?"), fmt(math.max(v - A.v0, 0) / minutos),
+        A.sinGanar > 0 and " | sin ganancia, reintentando" or "")
+end
+
+task.spawn(function()
+    while corriendo do
+        if A.activo then
+            local ok, err = pcall(paso)
+            if not ok then A.estado = "Error: " .. H.corto(err, 120) end
+            pintar()
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- Tras reaparecer, vuelve a elegir zona, teletransportar y equipar
+conectar(jugador.CharacterAdded, function()
+    A.zona = nil
+    A.espera = os.clock() + 2.5
+end)
+
+local function alternarAuto()
+    A.activo = not A.activo
+    if A.activo then
+        reiniciarSesion()
+        A.zonas = leerZonas()
+        A.t0 = os.clock()
+        A.estado = "Iniciando..."
+    else
+        A.estado = "Apagado."
+        local h, r = H.personaje()
+        if h and r then pcall(function() h:MoveTo(r.Position) end) end
+    end
+end
+
+local function irAZona()
+    local v = leerStat(A.stat)
+    if not v then
+        A.estado = "No puedo leer " .. A.stat .. " (PlayerDataClient)."
+        return
+    end
+    if #A.zonas == 0 then A.zonas = leerZonas() end
+    local z = mejorZona(A.stat, v)
+    if not z then
+        A.estado = "Sin zona valida para " .. A.stat .. " (" .. fmt(v) .. ")."
+        return
+    end
+    teletransportar(z.pos)
+    equipar(A.stat)
+    A.estado = "TP a " .. z.nombre .. " (x" .. z.mult .. ")"
+end
+
+
+-------------------------------------------------------------------
+-- VOLCADO DE QUESTS (diagnostico para la Fase 2, solo lectura)
+-------------------------------------------------------------------
+local D = {}
+
+function H.json(v, prof, max)
+    local ok, s = pcall(function() return S.Http:JSONEncode(H.plano(v, prof)) end)
+    return H.corto(ok and s or tostring(v), max)
+end
+
+-- Estado actual de tus quests (Data.Quests, tracker, pausadas, diarias)
+function D.estadoQuests(sec)
+    local d = datos()
+    if not d then
+        H.add(sec, "(no puedo leer PlayerDataClient.Data)")
+        return
+    end
+    for _, k in ipairs({ "Quests", "QuestTracker", "QuestsPause", "DailyQuests" }) do
+        H.add(sec, "## " .. k)
+        local v = rawget(d, k)
+        if type(v) == "table" then
+            H.volcar(sec, v, 4, "  ", {}, 80)
+        else
+            H.add(sec, "  = " .. H.valor(v))
+        end
+    end
+end
+
+-- Dictionaries.Quests: una linea por quest + un ejemplo detallado de cada Type.
+-- Las claves de cada quest son TEXTO ("1", "10"...), se ordenan como numero.
+function D.quests(sTipos, sLista)
+    local obj = H.buscar("ReplicatedStorage.Dictionaries.Quests")
+    local ok, res = H.requerir(obj)
+    if not ok or type(res) ~= "table" then
+        H.add(sTipos, "ERROR: " .. H.corto(res, 200))
+        return
+    end
+    local Q = rawget(res, "Quests")
+    if type(Q) ~= "table" then
+        H.add(sTipos, "(sin clave Quests)")
+        return
+    end
+    local npcs = {}
+    for nombre, t in pairs(Q) do
+        if type(t) == "table" then npcs[#npcs + 1] = nombre end
+    end
+    table.sort(npcs, function(a, b) return tostring(a) < tostring(b) end)
+
+    local ejemplos, cuenta, orden = {}, {}, {}
+    H.add(sLista, "-- NPC n [Tipo] Titulo | boss | details | awards | npc")
+    for _, npc in ipairs(npcs) do
+        local t = Q[npc]
+        local reqTxt = ""
+        local req = rawget(t, "Requirements")
+        if type(req) == "table" then
+            local fq = rawget(req, "FinishQuest")
+            if type(fq) == "table" then
+                reqTxt = " | requiere quest de " .. tostring(fq[1]) .. " #" .. tostring(fq[2])
+            end
+        end
+        local ns = {}
+        for k, q in pairs(t) do
+            local num = tonumber(k)
+            if num and type(q) == "table" then ns[#ns + 1] = { num, k } end
+        end
+        table.sort(ns, function(a, b) return a[1] < b[1] end)
+        H.add(sLista, "## " .. tostring(npc) .. " (" .. #ns .. " quests)" .. reqTxt)
+        for _, par in ipairs(ns) do
+            local q = t[par[2]]
+            local tp = tostring(rawget(q, "Type"))
+            if not ejemplos[tp] then
+                ejemplos[tp] = { npc = npc, n = par[1], q = q }
+                orden[#orden + 1] = tp
+                cuenta[tp] = 0
+            end
+            cuenta[tp] = cuenta[tp] + 1
+            local nombreNpc = rawget(q, "NPCName")
+            H.add(sLista, string.format("%s %d [%s] %s | boss=%s | details=%s | awards=%s%s",
+                tostring(npc), par[1], tp, tostring(rawget(q, "Title")),
+                tostring(rawget(q, "Boss")), H.json(rawget(q, "Details"), 4, 200),
+                H.json(rawget(q, "Awards"), 3, 120),
+                nombreNpc and (" | npc=" .. tostring(nombreNpc)) or ""))
+        end
+    end
+
+    H.add(sTipos, "-- Tipos de quest y cuantas hay")
+    for _, tp in ipairs(orden) do H.add(sTipos, tp .. ": " .. cuenta[tp]) end
+    for _, tp in ipairs(orden) do
+        local e = ejemplos[tp]
+        H.add(sTipos, "## Ejemplo de " .. tp .. " (" .. tostring(e.npc) .. " #" .. tostring(e.n) .. ")")
+        H.volcar(sTipos, e.q, 6, "  ", {}, 40)
+    end
+
+    local okC, cl = H.requerir(H.buscar("ReplicatedStorage.Dictionaries.Classes"))
+    if okC and type(cl) == "table" then
+        local cls = rawget(cl, "Classes")
+        local c1 = type(cls) == "table" and (rawget(cls, 1) or rawget(cls, "1")) or nil
+        local dq = type(c1) == "table" and rawget(c1, "DailyQuests") or nil
+        if type(dq) == "table" then
+            H.add(sTipos, "## Daily quests de la clase 1 (Fighter)")
+            H.volcar(sTipos, dq, 4, "  ", {}, 40)
+        end
+    end
+end
+
+local function generarQuests()
+    if E.generando then return end
+    E.generando = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local t0 = os.clock()
+            local sEst = H.seccion("QUESTS DEL JUGADOR", 200)
+            local sQT = H.seccion("QUESTS TIPOS Y DAILY", 500)
+            local sQL = H.seccion("QUESTS UNA LINEA POR QUEST", 1500)
+            E.estadoDump = "Generando quests..."
+            pintar()
+            task.wait()
+            local okE, errE = pcall(D.estadoQuests, sEst)
+            if not okE then H.add(sEst, "ERROR: " .. tostring(errE)) end
+            local okQ, errQ = pcall(D.quests, sQT, sQL)
+            if not okQ then H.add(sQT, "ERROR: " .. tostring(errQ)) end
+            local trozos = {}
+            for _, sec in ipairs({ sEst, sQT, sQL }) do
+                local lineas = {}
+                for _, l in ipairs(sec.lineas) do lineas[#lineas + 1] = l end
+                if sec.truncado then
+                    lineas[#lineas + 1] = "[... cortado: limite de " .. sec.max .. " lineas]"
+                end
+                for _, t in ipairs(H.trocear(sec.titulo, lineas)) do trozos[#trozos + 1] = t end
+            end
+            E.archivoDump = U.cerrarTrozos("quests", trozos, "afs_quests_" .. PID .. ".txt")
+            U.listaTrozos("Quests", trozos)
+            E.estadoDump = string.format("Listo: %d trozos en %.0f s.", #trozos, os.clock() - t0)
+                .. (E.archivoDump and (" Archivo: " .. E.archivoDump) or " Sin writefile.")
+        end)
+        if not ok then E.estadoDump = "Error: " .. tostring(err) end
+        E.generando = false
+        pintar()
+    end)
+end
+
+
 -- Anti-AFK
 table.insert(conexiones, jugador.Idled:Connect(function()
     if not E.antiAFK then return end
@@ -1267,32 +1293,39 @@ local function textoInfo()
     local L = {
         "Executor: " .. H.executor(),
         "PlaceId " .. PID .. " | GameId " .. tostring(game.GameId),
-        "Servidor privado: " .. ((game.PrivateServerId ~= "") and "si" or "no"),
-        "Fase 0c: datos del jugador, quests y captura por accion.",
+        "Fase 1: TP a zonas + auto train (Strength, Durability, Chakra, Speed, Agility).",
+        "Sword: pendiente (falta capturar como se equipa).",
+        "Quests: la pestana Quests vuelca los datos para la Fase 2.",
     }
     if not (hookmetamethod and getnamecallmethod) then
-        L[#L + 1] = "AVISO: sin hookmetamethod, la captura NO funcionara."
-    end
-    if not (setclipboard or toclipboard) then
-        L[#L + 1] = "AVISO: sin setclipboard, los trozos van a la consola."
+        L[#L + 1] = "AVISO: sin hookmetamethod, la pestana Captura NO funcionara."
     end
     return table.concat(L, "\n")
 end
 
 -- INFO
 local pInfo = pagina("Info", 1)
-local infoTxt = bloque(pInfo, 100)
+local infoTxt = bloque(pInfo, 112)
 infoTxt.Text = textoInfo()
 interruptor(pInfo, "Anti-AFK", function() return E.antiAFK end,
     function() E.antiAFK = not E.antiAFK end)
 
--- DATOS
-local pDump = pagina("Datos", 2)
-local dumpTxt = bloque(pDump, 62)
-table.insert(refrescos, function() dumpTxt.Text = E.estadoDump end)
-boton(pDump, function()
-    return E.generando and "Generando..." or "Generar datos"
-end, generarDatos)
+-- TRAIN
+local pTrain = pagina("Train", 2)
+local trainTxt = bloque(pTrain, 78)
+table.insert(refrescos, function() trainTxt.Text = A.estado end)
+interruptor(pTrain, "Auto train", function() return A.activo end, alternarAuto)
+boton(pTrain, function() return "Stat: " .. A.stat .. " (cambiar)" end, function()
+    local idx = 1
+    for i, s in ipairs(STATS) do
+        if s == A.stat then idx = i end
+    end
+    A.stat = STATS[idx % #STATS + 1]
+    reiniciarSesion()
+    A.t0 = os.clock()
+    guardarCfg()
+end)
+boton(pTrain, "TP a la mejor zona", irAZona)
 
 -- CAPTURA
 local pCap = pagina("Captura", 3)
@@ -1313,8 +1346,16 @@ boton(pCap, function() return "Duracion: " .. CONFIG.duracion .. " s (cambiar)" 
         CONFIG.duracion = siguienteValor(CONFIG.duraciones, CONFIG.duracion)
     end)
 
+-- QUESTS (diagnostico)
+E.estadoDump = "Pulsa 'Volcar quests' y pega los trozos."
+local pQ = pagina("Quests", 4)
+local qTxt = bloque(pQ, 62)
+table.insert(refrescos, function() qTxt.Text = E.estadoDump end)
+boton(pQ, function() return E.generando and "Generando..." or "Volcar quests" end, generarQuests)
+
 local function detener()
     corriendo = false
+    A.activo = false
     C.activo = false
     entorno.AFS_Cap0b = nil
     for _, c in ipairs(conexiones) do
@@ -1326,7 +1367,7 @@ end
 entorno.AFS_Detener = detener
 boton(pInfo, "Cerrar script", detener)
 
-mostrar("Info")
+mostrar("Train")
 pintar()
 
 local okGui = pcall(function()
@@ -1334,4 +1375,4 @@ local okGui = pcall(function()
 end)
 if not okGui then gui.Parent = pantallas end
 
-print("[AFS Fase 0c] cargado. Executor: " .. H.executor() .. " | PlaceId " .. PID)
+print("[AFS Fase 1] cargado. Executor: " .. H.executor() .. " | PlaceId " .. PID)
