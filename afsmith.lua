@@ -1,10 +1,9 @@
 --[[
-    AFS Fase 1 - TP a zonas + auto train
+    AFS Fase 1 v2 - TP a zonas + auto train + auto quest de Boom
     [OG] Anime Fighting Simulator (BlockZone)
-    Teletransporta a la mejor zona de entrenamiento para el stat elegido y entrena.
-    Solo usa lo que el propio cliente hace: equipar con StatFunction (capturado),
-    correr/saltar normal y leer los datos del juego. Incluye captura de remotos y
-    volcado de quests (diagnostico para la Fase 2).
+    Teletransporta a la mejor zona para el stat elegido, equipa el slot del hotbar y
+    entrena; en modo quest lee la quest de Boom y entrena lo que falte.
+    Incluye captura de remotos, volcado de quests y diagnostico del hotbar.
     Sin filtro de PlaceId a proposito: sirve tambien en las "dimensiones".
 ]]
 
@@ -873,25 +872,29 @@ end
 
 
 -------------------------------------------------------------------
--- FASE 1: TP A ZONAS + AUTO TRAIN
--- Datos usados (todos vistos en el diagnostico):
+-- FASE 1 (v2): TP A ZONAS + AUTO TRAIN + AUTO QUEST DE BOOM
+-- Datos usados (todos vistos en los diagnosticos):
 --  * Valor de cada stat:  PlayerDataClient.Data.Stats[stat][1]
 --  * Zonas: ReplicatedStorage.TrainingZones (Stat, Requires, Multiply, Position)
---  * Equipar Strength/Durability/Chakra: StatFunction:InvokeServer("Stat", stat)
---    (capturado tal cual lo manda el cliente)
+--  * Quest de Boom: Data.Quests.Boom = { nQuest, {progreso por stat}, ... } y metas en
+--    Dictionaries.Quests.Quests.Boom[nQuest].Details (Goal / Stats)
+--  * Equipar = pulsar el slot del hotbar: 1 Strength, 2 Durability, 3 Chakra, 4 Sword
 --  * Speed = correr, Agility = saltar (confirmado: movimiento normal)
 -------------------------------------------------------------------
 local ARCHIVO_CFG = "afs_cfg_" .. PID .. ".json"
-local STATS = { "Strength", "Durability", "Chakra", "Speed", "Agility" }
-local EQUIPAR = { Strength = true, Durability = true, Chakra = true }
+local STATS = { "Strength", "Durability", "Chakra", "Sword", "Speed", "Agility" }
+local SLOT = { Strength = 1, Durability = 2, Chakra = 3, Sword = 4 }
+local METODOS = { "toque", "boton", "tecla", "remoto" }
 local VENTANA = 25     -- segundos sin ganancia antes de reintentar / cambiar de zona
 local REEVALUAR = 10   -- cada cuantos segundos se busca una zona mejor
 local AMPLITUD = 12    -- studs de ida y vuelta al entrenar Speed
+local ENTREGA_CADA = 20
 
 local A = {
-    activo = false, stat = "Strength", zona = nil, zonas = {}, fallidas = {},
-    estado = "Apagado.", sinGanar = 0, espera = 0, base = 0, tBase = 0,
-    v0 = nil, t0 = 0, destino = 1, ultimaEval = 0,
+    activo = false, modoQuest = false, stat = "Strength", zona = nil, zonas = {}, fallidas = {},
+    estado = "Apagado.", nota = "", infoQuest = "", sinGanar = 0, espera = 0, base = 0, tBase = 0,
+    v0 = nil, t0 = 0, destino = 1, ultimaEval = 0, metodo = 1, equipadoStat = nil,
+    equipando = false, ultimaEntrega = 0,
 }
 
 pcall(function()
@@ -900,17 +903,19 @@ pcall(function()
         for _, s in ipairs(STATS) do
             if d.stat == s then A.stat = s end
         end
+        if type(d.metodo) == "number" and METODOS[d.metodo] then A.metodo = d.metodo end
     end
 end)
 
 local function guardarCfg()
     if not writefile then return end
     pcall(function()
-        writefile(ARCHIVO_CFG, S.Http:JSONEncode({ stat = A.stat }))
+        writefile(ARCHIVO_CFG, S.Http:JSONEncode({ stat = A.stat, metodo = A.metodo }))
     end)
 end
 
 local function fmt(n)
+    if n < 1000 then return string.format("%.0f", n) end
     local sufijos = { "", "k", "M", "B", "T", "Qa", "Qi" }
     local i = 1
     while n >= 1000 and i < #sufijos do
@@ -963,6 +968,13 @@ local function leerZonas()
     return zonas
 end
 
+local function tieneZonas(stat)
+    for _, z in ipairs(A.zonas) do
+        if z.stat == stat then return true end
+    end
+    return false
+end
+
 -- La zona de mayor Multiply cuyo Requires ya cumples (y que no haya fallado)
 local function mejorZona(stat, valor)
     local mejor = nil
@@ -982,16 +994,248 @@ local function teletransportar(pos)
     return true
 end
 
+-------------------------------------------------------------------
+-- EQUIPAR: pulsar el slot del hotbar (1 Strength, 2 Durability, 3 Chakra, 4 Sword)
+-------------------------------------------------------------------
+local cacheBoton = {}
+
+-- Busca el boton del slot: el TextLabel con el numero, lo mas abajo en pantalla
+local function buscarBoton(slot)
+    local c = cacheBoton[slot]
+    if c and c.Parent then return c end
+    local mejor, mejorY = nil, -1
+    for _, d in ipairs(pantallas:GetDescendants()) do
+        if d.ClassName == "TextLabel" and d.Text == tostring(slot) and H.visible(d) then
+            local o = d
+            local boton = nil
+            while o and o ~= pantallas do
+                if H.es(o, "GuiButton") then
+                    boton = o
+                    break
+                end
+                o = o.Parent
+            end
+            local obj = boton or d.Parent
+            if obj and H.es(obj, "GuiObject") and obj.AbsolutePosition.Y > mejorY then
+                mejor, mejorY = obj, obj.AbsolutePosition.Y
+            end
+        end
+    end
+    cacheBoton[slot] = mejor
+    return mejor
+end
+
+local function igualColor(a, b)
+    return math.abs(a.R - b.R) < 0.02 and math.abs(a.G - b.G) < 0.02 and math.abs(a.B - b.B) < 0.02
+end
+
+local smc = nil
+local function moduloStats()
+    if not smc then
+        local obj = H.buscar("ReplicatedStorage.Client.Game.Interface.StatModuleClient")
+        if obj then
+            local ok, res = H.requerir(obj)
+            if ok and type(res) == "table" then smc = res end
+        end
+    end
+    return smc
+end
+
+-- Colores de un objeto del hotbar (para detectar "seleccionado" y para el diagnostico)
+local function coloresDe(o)
+    local cols = {}
+    if H.es(o, "ImageLabel") or H.es(o, "ImageButton") then cols[#cols + 1] = { "Image", o.ImageColor3 } end
+    if H.es(o, "GuiObject") then cols[#cols + 1] = { "Fondo", o.BackgroundColor3 } end
+    if H.es(o, "UIStroke") then cols[#cols + 1] = { "Trazo", o.Color } end
+    return cols
+end
+
+-- true = seleccionado, false = no, nil = no se puede saber
+local function seleccionado(btn)
+    local m = moduloStats()
+    if not m then return nil end
+    local sel, def = rawget(m, "SelectedColor"), rawget(m, "DefaultColor")
+    if typeof(sel) ~= "Color3" then return nil end
+    local halloSel, halloDef = false, false
+    local lista = { btn }
+    for i, d in ipairs(btn:GetDescendants()) do
+        if i > 30 then break end
+        lista[#lista + 1] = d
+    end
+    for _, o in ipairs(lista) do
+        for _, par in ipairs(coloresDe(o)) do
+            if igualColor(par[2], sel) then
+                halloSel = true
+            elseif typeof(def) == "Color3" and igualColor(par[2], def) then
+                halloDef = true
+            end
+        end
+    end
+    if halloSel then return true end
+    if halloDef then return false end
+    return nil
+end
+
+local PULSAR = {}
+
+-- Toque real en pantalla sobre el boton (entrada virtual)
+function PULSAR.toque(btn)
+    local vim = game:GetService("VirtualInputManager")
+    local p = btn.AbsolutePosition + btn.AbsoluteSize / 2
+    local x, y = p.X, p.Y
+    local sg = btn:FindFirstAncestorOfClass("ScreenGui")
+    if sg and not sg.IgnoreGuiInset then
+        y = y + game:GetService("GuiService"):GetGuiInset().Y
+    end
+    vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
+    task.wait(0.05)
+    vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
+end
+
+-- Dispara las conexiones del propio boton (solo UNA senal, la primera que tenga)
+function PULSAR.boton(btn)
+    if not getconnections then error("sin getconnections") end
+    for _, nombre in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "TouchTap" }) do
+        local ok, sig = pcall(function() return btn[nombre] end)
+        if ok and sig then
+            local conns = getconnections(sig)
+            if #conns > 0 then
+                for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
+                return
+            end
+        end
+    end
+    error("el boton no tiene conexiones")
+end
+
+-- Tecla numerica 1..4
+function PULSAR.tecla(_, slot)
+    local vim = game:GetService("VirtualInputManager")
+    local codigos = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four }
+    vim:SendKeyEvent(true, codigos[slot], false, game)
+    task.wait(0.05)
+    vim:SendKeyEvent(false, codigos[slot], false, game)
+end
+
+-- Mitad servidor (capturado): StatFunction("Stat", nombre)
+function PULSAR.remoto(_, _, stat)
+    local rem = H.buscar("ReplicatedStorage.RSPackage.Events.StatFunction")
+    if rem then rem:InvokeServer("Stat", stat) end
+end
+
 local function equipar(stat)
-    if not EQUIPAR[stat] then return end
+    local slot = SLOT[stat]
+    if not slot or A.equipando then return end
+    A.equipando = true
     task.spawn(function()
-        pcall(function()
-            local rem = H.buscar("ReplicatedStorage.RSPackage.Events.StatFunction")
-            if rem then rem:InvokeServer("Stat", stat) end
+        local ok, err = pcall(function()
+            local btn = buscarBoton(slot)
+            if not btn then
+                A.nota = "No encuentro el boton del slot " .. slot .. " (usa Diagnostico hotbar)."
+                return
+            end
+            if seleccionado(btn) == true then
+                A.nota = "Slot " .. slot .. " (" .. stat .. ") ya estaba equipado."
+                return
+            end
+            local metodo = METODOS[A.metodo]
+            local okP, errP = pcall(PULSAR[metodo], btn, slot, stat)
+            task.wait(1.5)
+            local s = seleccionado(btn)
+            if s == true then
+                A.nota = "Slot " .. slot .. " (" .. stat .. ") equipado con " .. metodo .. "."
+                guardarCfg()
+            elseif okP then
+                A.nota = "Pulse slot " .. slot .. " con " .. metodo .. (s == false and " (no se ve seleccionado)" or " (sin confirmar)") .. "."
+            else
+                A.nota = "Fallo " .. metodo .. ": " .. H.corto(errP, 80)
+                A.metodo = A.metodo % #METODOS + 1
+            end
         end)
+        if not ok then A.nota = "Error al equipar: " .. H.corto(err, 80) end
+        A.equipando = false
     end)
 end
 
+-------------------------------------------------------------------
+-- QUEST DE BOOM
+-------------------------------------------------------------------
+local dicBoom = nil
+local function diccionarioBoom()
+    if not dicBoom then
+        local obj = H.buscar("ReplicatedStorage.Dictionaries.Quests")
+        local ok, res = H.requerir(obj)
+        if ok and type(res) == "table" then
+            local Q = rawget(res, "Quests")
+            if type(Q) == "table" then dicBoom = rawget(Q, "Boom") end
+        end
+    end
+    return dicBoom
+end
+
+-- Devuelve { n, titulo, pendientes = {stats}, resumen } o nil + mensaje
+local function estadoQuestBoom()
+    local d = datos()
+    if not d then return nil, "No leo los datos del jugador." end
+    local qs = rawget(d, "Quests")
+    local b = type(qs) == "table" and rawget(qs, "Boom") or nil
+    if type(b) ~= "table" then return nil, "No tienes quest activa de Boom (habla con Boom)." end
+    local n = tonumber(rawget(b, 1))
+    local prog = rawget(b, 2)
+    local dic = diccionarioBoom()
+    if not n or type(prog) ~= "table" or not dic then return nil, "No pude leer la quest de Boom." end
+    local def = rawget(dic, tostring(n)) or rawget(dic, n)
+    if type(def) ~= "table" then return nil, "La quest " .. n .. " de Boom no esta en el diccionario." end
+    local det = rawget(def, "Details")
+    local metas = type(det) == "table" and rawget(det, "Goal") or nil
+    local stats = type(det) == "table" and rawget(det, "Stats") or nil
+    if type(metas) ~= "table" or type(stats) ~= "table" then
+        return nil, "La quest " .. n .. " no tiene metas de stats."
+    end
+    local pendientes, textos = {}, {}
+    for i, st in ipairs(stats) do
+        local meta = tonumber(metas[i]) or 0
+        local act = tonumber(prog[i]) or 0
+        textos[#textos + 1] = tostring(st) .. " " .. fmt(act) .. "/" .. fmt(meta)
+        if act < meta then pendientes[#pendientes + 1] = st end
+    end
+    return { n = n, titulo = tostring(rawget(def, "Title")), pendientes = pendientes,
+        resumen = table.concat(textos, ", ") }
+end
+
+-- Con la quest completa: ir a Boom y usar SU prompt "Talk" (como lo haria el jugador)
+local function entregarQuest()
+    local ahora = os.clock()
+    if ahora - A.ultimaEntrega < ENTREGA_CADA then return end
+    A.ultimaEntrega = ahora
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local caja = H.buscar("Workspace.NPCs.Boom.ClickBox")
+            if not caja then
+                A.nota = "No encuentro Workspace.NPCs.Boom.ClickBox."
+                return
+            end
+            local prompt = nil
+            for _, h in ipairs(caja:GetChildren()) do
+                if h.ClassName == "ProximityPrompt" then prompt = h end
+            end
+            teletransportar(caja.Position + Vector3.new(0, 0, 6))
+            task.wait(0.8)
+            if prompt and fireproximityprompt then
+                fireproximityprompt(prompt)
+                A.nota = "Hable con Boom (prompt Talk). Si sale dialogo, avanzalo."
+            else
+                A.nota = "Estoy junto a Boom pero falta el prompt o fireproximityprompt."
+            end
+            A.zona = nil
+        end)
+        if not ok then A.nota = "Error al entregar: " .. H.corto(err, 80) end
+    end)
+end
+
+-------------------------------------------------------------------
+-- MOTOR
+-------------------------------------------------------------------
 local function reiniciarSesion()
     A.zona = nil
     A.fallidas = {}
@@ -999,6 +1243,7 @@ local function reiniciarSesion()
     A.v0 = nil
     A.ultimaEval = 0
     A.espera = 0
+    A.equipadoStat = nil
 end
 
 local function paso()
@@ -1010,6 +1255,30 @@ local function paso()
     local ahora = os.clock()
     if ahora < A.espera then return end
 
+    -- modo quest: el stat sale de lo que le falte a la quest actual de Boom
+    if A.modoQuest then
+        local q, msg = estadoQuestBoom()
+        if not q then
+            A.estado = msg
+            return
+        end
+        A.infoQuest = "Quest " .. q.n .. " [" .. q.titulo .. "]: " .. q.resumen
+        if #q.pendientes == 0 then
+            A.estado = "Quest " .. q.n .. " completa -> yendo a hablar con Boom."
+            entregarQuest()
+            return
+        end
+        local objetivo = q.pendientes[1]
+        if not (SLOT[objetivo] or objetivo == "Speed" or objetivo == "Agility") then
+            A.estado = "La quest pide " .. tostring(objetivo) .. " (no soportado)."
+            return
+        end
+        if objetivo ~= A.stat then
+            A.stat = objetivo
+            reiniciarSesion()
+        end
+    end
+
     local v = leerStat(A.stat)
     if not v then
         A.estado = "No puedo leer " .. A.stat .. " (PlayerDataClient)."
@@ -1020,31 +1289,43 @@ local function paso()
         A.v0, A.t0 = v, ahora
     end
 
-    -- elegir (o revisar) zona
+    -- elegir (o revisar) zona; un stat sin zonas (Sword) se entrena en el sitio
     if not A.zona or ahora - A.ultimaEval >= REEVALUAR then
         A.ultimaEval = ahora
-        local mejor = mejorZona(A.stat, v)
-        if not mejor then
-            A.zona = nil
-            A.estado = "Sin zona valida para " .. A.stat .. " (" .. fmt(v) .. "). Mira la pestana Info."
-            return
-        end
-        if mejor ~= A.zona then
-            A.zona = mejor
-            teletransportar(mejor.pos)
-            equipar(A.stat)
-            A.sinGanar = 0
-            A.base, A.tBase = v, ahora
-            A.espera = ahora + 1.5
-            A.estado = "TP a " .. mejor.nombre .. " (x" .. mejor.mult .. ")"
-            return
+        if not tieneZonas(A.stat) then
+            if not A.zona then
+                A.zona = { nombre = "(en el sitio)", pos = r.Position, mult = 1, virtual = true }
+                A.base, A.tBase = v, ahora
+            end
+        else
+            local mejor = mejorZona(A.stat, v)
+            if not mejor then
+                A.zona = nil
+                A.estado = "Sin zona valida para " .. A.stat .. " (" .. fmt(v) .. "). Mira la pestana Info."
+                return
+            end
+            if mejor ~= A.zona then
+                A.zona = mejor
+                teletransportar(mejor.pos)
+                A.sinGanar = 0
+                A.base, A.tBase = v, ahora
+                A.espera = ahora + 1.5
+                A.estado = "TP a " .. mejor.nombre .. " (x" .. mejor.mult .. ")"
+                return
+            end
         end
     end
 
-    -- mantenerse en la zona (muerte, empujon, etc.)
-    if (r.Position - A.zona.pos).Magnitude > 60 then
-        teletransportar(A.zona.pos)
+    -- equipar el slot del stat (una vez por stat / reaparicion / reintento)
+    if A.equipadoStat ~= A.stat then
+        A.equipadoStat = A.stat
         equipar(A.stat)
+        A.tBase = ahora + 4
+    end
+
+    -- mantenerse en la zona (muerte, empujon, etc.)
+    if not A.zona.virtual and (r.Position - A.zona.pos).Magnitude > 60 then
+        teletransportar(A.zona.pos)
         A.espera = ahora + 1.5
         return
     end
@@ -1071,8 +1352,14 @@ local function paso()
         A.tBase = ahora
         A.sinGanar = A.sinGanar + 1
         if A.sinGanar == 1 then
-            equipar(A.stat)
-            teletransportar(A.zona.pos)
+            -- primer aviso: probar otro metodo de equipar y volver a la zona
+            A.metodo = A.metodo % #METODOS + 1
+            A.equipadoStat = nil
+            if not A.zona.virtual then teletransportar(A.zona.pos) end
+        elseif A.zona.virtual then
+            A.sinGanar = 1
+            A.metodo = A.metodo % #METODOS + 1
+            A.equipadoStat = nil
         else
             A.fallidas[A.zona.nombre .. "|" .. A.stat] = true
             A.zona = nil
@@ -1100,6 +1387,7 @@ end)
 -- Tras reaparecer, vuelve a elegir zona, teletransportar y equipar
 conectar(jugador.CharacterAdded, function()
     A.zona = nil
+    A.equipadoStat = nil
     A.espera = os.clock() + 2.5
 end)
 
@@ -1112,8 +1400,24 @@ local function alternarAuto()
         A.estado = "Iniciando..."
     else
         A.estado = "Apagado."
+        A.modoQuest = false
         local h, r = H.personaje()
         if h and r then pcall(function() h:MoveTo(r.Position) end) end
+    end
+end
+
+local function alternarQuest()
+    A.modoQuest = not A.modoQuest
+    if A.modoQuest then
+        reiniciarSesion()
+        if not A.activo then
+            A.activo = true
+            A.zonas = leerZonas()
+            A.t0 = os.clock()
+        end
+        A.estado = "Auto quest de Boom: leyendo la quest..."
+    else
+        A.infoQuest = ""
     end
 end
 
@@ -1130,8 +1434,79 @@ local function irAZona()
         return
     end
     teletransportar(z.pos)
-    equipar(A.stat)
     A.estado = "TP a " .. z.nombre .. " (x" .. z.mult .. ")"
+end
+
+-------------------------------------------------------------------
+-- DIAGNOSTICO DEL HOTBAR (para ajustar el equipar si no funciona)
+-------------------------------------------------------------------
+local function diagnosticoHotbar()
+    if E.generando then return end
+    E.generando = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local sec = H.seccion("DIAGNOSTICO HOTBAR", 300)
+            local m = moduloStats()
+            H.add(sec, "VirtualInputManager: " .. tostring(pcall(function() return game:GetService("VirtualInputManager") end)))
+            H.add(sec, "getconnections: " .. tostring(getconnections ~= nil) .. " | fireproximityprompt: " .. tostring(fireproximityprompt ~= nil))
+            H.add(sec, "StatModuleClient: " .. (m and "ok" or "no") .. " | SelectedColor=" .. (m and H.valor(rawget(m, "SelectedColor")) or "?")
+                .. " | DefaultColor=" .. (m and H.valor(rawget(m, "DefaultColor")) or "?"))
+            H.add(sec, "Metodo actual: " .. METODOS[A.metodo])
+            for slot = 1, 6 do
+                H.add(sec, "## Slot " .. slot)
+                local candidatos = {}
+                for _, d in ipairs(pantallas:GetDescendants()) do
+                    if d.ClassName == "TextLabel" and d.Text == tostring(slot) then
+                        candidatos[#candidatos + 1] = d
+                    end
+                end
+                H.add(sec, "  TextLabels con ese numero: " .. #candidatos)
+                for i, d in ipairs(candidatos) do
+                    if i > 6 then break end
+                    H.add(sec, "   - " .. H.ruta(d) .. " | visible=" .. tostring(H.visible(d))
+                        .. " | y=" .. math.floor(d.AbsolutePosition.Y))
+                end
+                cacheBoton[slot] = nil
+                local btn = buscarBoton(slot)
+                if btn then
+                    H.add(sec, "  ELEGIDO: " .. H.ruta(btn) .. " (" .. btn.ClassName .. ")")
+                    H.add(sec, "  pos=(" .. math.floor(btn.AbsolutePosition.X) .. "," .. math.floor(btn.AbsolutePosition.Y)
+                        .. ") tam=(" .. math.floor(btn.AbsoluteSize.X) .. "," .. math.floor(btn.AbsoluteSize.Y) .. ")")
+                    H.add(sec, "  seleccionado = " .. tostring(seleccionado(btn)))
+                    for _, nombre in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "TouchTap", "InputBegan" }) do
+                        local okS, sig = pcall(function() return btn[nombre] end)
+                        local n = "-"
+                        if okS and sig and getconnections then
+                            local okC, cs = pcall(getconnections, sig)
+                            n = okC and tostring(#cs) or "err"
+                        end
+                        H.add(sec, "  conexiones " .. nombre .. ": " .. n)
+                    end
+                    local lista = { btn }
+                    for i, d in ipairs(btn:GetDescendants()) do
+                        if i > 12 then break end
+                        lista[#lista + 1] = d
+                    end
+                    for _, o in ipairs(lista) do
+                        for _, par in ipairs(coloresDe(o)) do
+                            H.add(sec, "  color " .. o.Name .. "." .. par[1] .. " = " .. H.valor(par[2]))
+                        end
+                    end
+                else
+                    H.add(sec, "  (no se encontro boton)")
+                end
+            end
+            local lineas = {}
+            for _, l in ipairs(sec.lineas) do lineas[#lineas + 1] = l end
+            local trozos = H.trocear(sec.titulo, lineas)
+            E.archivoDump = U.cerrarTrozos("hotbar", trozos, "afs_hotbar_" .. PID .. ".txt")
+            U.listaTrozos("Train", trozos)
+            A.nota = "Diagnostico hotbar listo: botones de copiar al final de la pestana."
+        end)
+        if not ok then A.nota = "Error en diagnostico: " .. H.corto(err, 100) end
+        E.generando = false
+        pintar()
+    end)
 end
 
 
@@ -1293,9 +1668,8 @@ local function textoInfo()
     local L = {
         "Executor: " .. H.executor(),
         "PlaceId " .. PID .. " | GameId " .. tostring(game.GameId),
-        "Fase 1: TP a zonas + auto train (Strength, Durability, Chakra, Speed, Agility).",
-        "Sword: pendiente (falta capturar como se equipa).",
-        "Quests: la pestana Quests vuelca los datos para la Fase 2.",
+        "Fase 1 v2: auto train de los 6 stats + auto quest de Boom.",
+        "Equipar = pulsar el slot 1/2/3/4 del hotbar (toque, boton, tecla o remoto).",
     }
     if not (hookmetamethod and getnamecallmethod) then
         L[#L + 1] = "AVISO: sin hookmetamethod, la pestana Captura NO funcionara."
@@ -1312,9 +1686,15 @@ interruptor(pInfo, "Anti-AFK", function() return E.antiAFK end,
 
 -- TRAIN
 local pTrain = pagina("Train", 2)
-local trainTxt = bloque(pTrain, 78)
-table.insert(refrescos, function() trainTxt.Text = A.estado end)
+local trainTxt = bloque(pTrain, 124)
+table.insert(refrescos, function()
+    local t = A.estado
+    if A.modoQuest and A.infoQuest ~= "" then t = t .. "\n" .. A.infoQuest end
+    if A.nota ~= "" then t = t .. "\n" .. A.nota end
+    trainTxt.Text = t
+end)
 interruptor(pTrain, "Auto train", function() return A.activo end, alternarAuto)
+interruptor(pTrain, "Auto quest (Boom)", function() return A.modoQuest end, alternarQuest)
 boton(pTrain, function() return "Stat: " .. A.stat .. " (cambiar)" end, function()
     local idx = 1
     for i, s in ipairs(STATS) do
@@ -1326,6 +1706,7 @@ boton(pTrain, function() return "Stat: " .. A.stat .. " (cambiar)" end, function
     guardarCfg()
 end)
 boton(pTrain, "TP a la mejor zona", irAZona)
+boton(pTrain, "Diagnostico hotbar", diagnosticoHotbar)
 
 -- CAPTURA
 local pCap = pagina("Captura", 3)
