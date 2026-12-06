@@ -1,9 +1,9 @@
 --[[
-    AFS Fase 1 v2 - TP a zonas + auto train + auto quest de Boom
+    AFS Fase 1 v3 - auto train / auto quest / TP manual / codigos
     [OG] Anime Fighting Simulator (BlockZone)
-    Teletransporta a la mejor zona para el stat elegido, equipa el slot del hotbar y
-    entrena; en modo quest lee la quest de Boom y entrena lo que falte.
-    Incluye captura de remotos, volcado de quests y diagnostico del hotbar.
+    Auto train y auto quest de Boom (equipa el slot del hotbar llamando a los manejadores
+    del propio juego), TP manual a zonas, canje de codigos con la interfaz del juego y
+    diagnostico de toques para ver exactamente que ocurre al tocar un slot.
     Sin filtro de PlaceId a proposito: sirve tambien en las "dimensiones".
 ]]
 
@@ -846,7 +846,7 @@ local function iniciarCaptura()
         local dur = CONFIG.duracion
         while corriendo and not C.parar and os.clock() - C.inicio < dur do
             procesarCola()
-            E.estadoCap = string.format("CAPTURANDO %d/%d s | %d remotos | %d llamadas | %d marcas\nUsa el boton Marca justo al hacer cada cosa y anota que hiciste en cada marca.",
+            E.estadoCap = string.format("CAPTURANDO %d/%d s | %d remotos | %d llamadas | %d marcas\nHaz ahora lo que quieres analizar.",
                 os.clock() - C.inicio, dur, #C.orden, C.total, #C.marcas)
             pintar()
             task.wait(0.5)
@@ -867,35 +867,64 @@ local function iniciarCaptura()
         end)
         if not okR then E.estadoCap = "Error al armar el reporte: " .. tostring(errR) end
         pintar()
+        if C.alTerminar then
+            local f = C.alTerminar
+            C.alTerminar = nil
+            local okF, errF = pcall(f)
+            if not okF then E.estadoCap = "Error al cerrar el diagnostico: " .. tostring(errF) end
+        end
     end)
 end
 
 
 -------------------------------------------------------------------
--- FASE 1 (v2): TP A ZONAS + AUTO TRAIN + AUTO QUEST DE BOOM
+-- FASE 1 (v3): TP A ZONAS + AUTO TRAIN + AUTO QUEST DE BOOM
 -- Datos usados (todos vistos en los diagnosticos):
 --  * Valor de cada stat:  PlayerDataClient.Data.Stats[stat][1]
 --  * Zonas: ReplicatedStorage.TrainingZones (Stat, Requires, Multiply, Position)
 --  * Quest de Boom: Data.Quests.Boom = { nQuest, {progreso por stat}, ... } y metas en
 --    Dictionaries.Quests.Quests.Boom[nQuest].Details (Goal / Stats)
---  * Equipar = pulsar el slot del hotbar: 1 Strength, 2 Durability, 3 Chakra, 4 Sword
---  * Speed = correr, Agility = saltar (confirmado: movimiento normal)
+--  * Equipar = pulsar PlayerGui.Main.Hotkeys.<slot>: 1 Strength, 2 Durability, 3 Chakra, 4 Sword
+--    (seleccionado = el icono pasa de DefaultColor a SelectedColor de StatModuleClient)
+--  * Speed = correr SOBRE una cinta (parte con tag "TreadmillBelt"); Agility = saltar
 -------------------------------------------------------------------
 local ARCHIVO_CFG = "afs_cfg_" .. PID .. ".json"
+local ARCHIVO_LOG = "afs_log_" .. PID .. ".txt"
 local STATS = { "Strength", "Durability", "Chakra", "Sword", "Speed", "Agility" }
 local SLOT = { Strength = 1, Durability = 2, Chakra = 3, Sword = 4 }
-local METODOS = { "toque", "boton", "tecla", "remoto" }
+-- orden en que se prueban las formas de llamar al boton del hotbar (sin simular clics ni teclas)
+local METODOS = { "activated", "click", "down", "remoto" }
 local VENTANA = 25     -- segundos sin ganancia antes de reintentar / cambiar de zona
 local REEVALUAR = 10   -- cada cuantos segundos se busca una zona mejor
-local AMPLITUD = 12    -- studs de ida y vuelta al entrenar Speed
 local ENTREGA_CADA = 20
 
 local A = {
     activo = false, modoQuest = false, stat = "Strength", zona = nil, zonas = {}, fallidas = {},
     estado = "Apagado.", nota = "", infoQuest = "", sinGanar = 0, espera = 0, base = 0, tBase = 0,
     v0 = nil, t0 = 0, destino = 1, ultimaEval = 0, metodo = 1, equipadoStat = nil,
-    equipando = false, ultimaEntrega = 0,
+    equipando = false, ultimaEntrega = 0, cinta = nil, ultimoLog = "", modoSpeed = "quieto",
+    codigos = "", autoCodigos = false, canjeando = false,
 }
+
+-- Registro en archivo: si el juego se cierra, queda escrito lo ultimo que hizo el script
+local function log(msg)
+    if msg == A.ultimoLog then return end
+    A.ultimoLog = msg
+    pcall(function()
+        local linea = os.date("%H:%M:%S") .. " " .. msg .. "\n"
+        if appendfile then
+            appendfile(ARCHIVO_LOG, linea)
+        elseif writefile then
+            local previo = (isfile and isfile(ARCHIVO_LOG)) and readfile(ARCHIVO_LOG) or ""
+            writefile(ARCHIVO_LOG, previo .. linea)
+        end
+    end)
+end
+
+local function nota(msg)
+    A.nota = msg
+    log(msg)
+end
 
 pcall(function()
     if isfile and isfile(ARCHIVO_CFG) then
@@ -904,13 +933,18 @@ pcall(function()
             if d.stat == s then A.stat = s end
         end
         if type(d.metodo) == "number" and METODOS[d.metodo] then A.metodo = d.metodo end
+        if type(d.codigos) == "string" then A.codigos = d.codigos end
+        A.autoCodigos = d.autoCodigos == true
     end
 end)
+log("--- sesion nueva (PlaceId " .. PID .. ") ---")
 
 local function guardarCfg()
     if not writefile then return end
     pcall(function()
-        writefile(ARCHIVO_CFG, S.Http:JSONEncode({ stat = A.stat, metodo = A.metodo }))
+        writefile(ARCHIVO_CFG, S.Http:JSONEncode({
+            stat = A.stat, metodo = A.metodo, codigos = A.codigos, autoCodigos = A.autoCodigos,
+        }))
     end)
 end
 
@@ -995,38 +1029,25 @@ local function teletransportar(pos)
 end
 
 -------------------------------------------------------------------
--- EQUIPAR: pulsar el slot del hotbar (1 Strength, 2 Durability, 3 Chakra, 4 Sword)
+-- EQUIPAR: pulsar PlayerGui.Main.Hotkeys.<slot>
 -------------------------------------------------------------------
 local cacheBoton = {}
 
--- Busca el boton del slot: el TextLabel con el numero, lo mas abajo en pantalla
 local function buscarBoton(slot)
     local c = cacheBoton[slot]
     if c and c.Parent then return c end
-    local mejor, mejorY = nil, -1
-    for _, d in ipairs(pantallas:GetDescendants()) do
-        if d.ClassName == "TextLabel" and d.Text == tostring(slot) and H.visible(d) then
-            local o = d
-            local boton = nil
-            while o and o ~= pantallas do
-                if H.es(o, "GuiButton") then
-                    boton = o
-                    break
-                end
-                o = o.Parent
-            end
-            local obj = boton or d.Parent
-            if obj and H.es(obj, "GuiObject") and obj.AbsolutePosition.Y > mejorY then
-                mejor, mejorY = obj, obj.AbsolutePosition.Y
-            end
-        end
+    local main = pantallas:FindFirstChild("Main")
+    local hk = main and main:FindFirstChild("Hotkeys")
+    local b = hk and hk:FindFirstChild(tostring(slot))
+    if b and H.es(b, "GuiObject") then
+        cacheBoton[slot] = b
+        return b
     end
-    cacheBoton[slot] = mejor
-    return mejor
+    return nil
 end
 
 local function igualColor(a, b)
-    return math.abs(a.R - b.R) < 0.02 and math.abs(a.G - b.G) < 0.02 and math.abs(a.B - b.B) < 0.02
+    return math.abs(a.R - b.R) < 0.015 and math.abs(a.G - b.G) < 0.015 and math.abs(a.B - b.B) < 0.015
 end
 
 local smc = nil
@@ -1041,12 +1062,12 @@ local function moduloStats()
     return smc
 end
 
--- Colores de un objeto del hotbar (para detectar "seleccionado" y para el diagnostico)
-local function coloresDe(o)
+-- Colores del icono del boton (el propio boton y su ImageLabel)
+local function coloresIcono(btn)
     local cols = {}
-    if H.es(o, "ImageLabel") or H.es(o, "ImageButton") then cols[#cols + 1] = { "Image", o.ImageColor3 } end
-    if H.es(o, "GuiObject") then cols[#cols + 1] = { "Fondo", o.BackgroundColor3 } end
-    if H.es(o, "UIStroke") then cols[#cols + 1] = { "Trazo", o.Color } end
+    if H.es(btn, "ImageButton") or H.es(btn, "ImageLabel") then cols[#cols + 1] = btn.ImageColor3 end
+    local il = btn:FindFirstChildOfClass("ImageLabel")
+    if il then cols[#cols + 1] = il.ImageColor3 end
     return cols
 end
 
@@ -1056,66 +1077,29 @@ local function seleccionado(btn)
     if not m then return nil end
     local sel, def = rawget(m, "SelectedColor"), rawget(m, "DefaultColor")
     if typeof(sel) ~= "Color3" then return nil end
-    local halloSel, halloDef = false, false
-    local lista = { btn }
-    for i, d in ipairs(btn:GetDescendants()) do
-        if i > 30 then break end
-        lista[#lista + 1] = d
+    local halloDef = false
+    for _, c in ipairs(coloresIcono(btn)) do
+        if igualColor(c, sel) then return true end
+        if typeof(def) == "Color3" and igualColor(c, def) then halloDef = true end
     end
-    for _, o in ipairs(lista) do
-        for _, par in ipairs(coloresDe(o)) do
-            if igualColor(par[2], sel) then
-                halloSel = true
-            elseif typeof(def) == "Color3" and igualColor(par[2], def) then
-                halloDef = true
-            end
-        end
-    end
-    if halloSel then return true end
     if halloDef then return false end
     return nil
 end
 
 local PULSAR = {}
 
--- Toque real en pantalla sobre el boton (entrada virtual)
-function PULSAR.toque(btn)
-    local vim = game:GetService("VirtualInputManager")
-    local p = btn.AbsolutePosition + btn.AbsoluteSize / 2
-    local x, y = p.X, p.Y
-    local sg = btn:FindFirstAncestorOfClass("ScreenGui")
-    if sg and not sg.IgnoreGuiInset then
-        y = y + game:GetService("GuiService"):GetGuiInset().Y
-    end
-    vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
-    task.wait(0.05)
-    vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
-end
-
--- Dispara las conexiones del propio boton (solo UNA senal, la primera que tenga)
-function PULSAR.boton(btn)
+-- Dispara las conexiones de UNA senal del boton
+local function dispararSenal(btn, nombre)
     if not getconnections then error("sin getconnections") end
-    for _, nombre in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "TouchTap" }) do
-        local ok, sig = pcall(function() return btn[nombre] end)
-        if ok and sig then
-            local conns = getconnections(sig)
-            if #conns > 0 then
-                for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
-                return
-            end
-        end
-    end
-    error("el boton no tiene conexiones")
+    local ok, sig = pcall(function() return btn[nombre] end)
+    if not ok or not sig then error("el boton no tiene " .. nombre) end
+    local conns = getconnections(sig)
+    if #conns == 0 then error("sin conexiones en " .. nombre) end
+    for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
 end
-
--- Tecla numerica 1..4
-function PULSAR.tecla(_, slot)
-    local vim = game:GetService("VirtualInputManager")
-    local codigos = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four }
-    vim:SendKeyEvent(true, codigos[slot], false, game)
-    task.wait(0.05)
-    vim:SendKeyEvent(false, codigos[slot], false, game)
-end
+function PULSAR.activated(btn) dispararSenal(btn, "Activated") end
+function PULSAR.click(btn) dispararSenal(btn, "MouseButton1Click") end
+function PULSAR.down(btn) dispararSenal(btn, "MouseButton1Down") end
 
 -- Mitad servidor (capturado): StatFunction("Stat", nombre)
 function PULSAR.remoto(_, _, stat)
@@ -1123,6 +1107,7 @@ function PULSAR.remoto(_, _, stat)
     if rem then rem:InvokeServer("Stat", stat) end
 end
 
+-- Solo pulsa si NO esta seleccionado, y prueba metodos hasta que se vea seleccionado
 local function equipar(stat)
     local slot = SLOT[stat]
     if not slot or A.equipando then return end
@@ -1131,30 +1116,69 @@ local function equipar(stat)
         local ok, err = pcall(function()
             local btn = buscarBoton(slot)
             if not btn then
-                A.nota = "No encuentro el boton del slot " .. slot .. " (usa Diagnostico hotbar)."
+                nota("No existe PlayerGui.Main.Hotkeys." .. slot .. " (usa Diagnostico).")
                 return
             end
             if seleccionado(btn) == true then
-                A.nota = "Slot " .. slot .. " (" .. stat .. ") ya estaba equipado."
+                nota("Slot " .. slot .. " (" .. stat .. ") ya estaba equipado.")
                 return
             end
-            local metodo = METODOS[A.metodo]
-            local okP, errP = pcall(PULSAR[metodo], btn, slot, stat)
-            task.wait(1.5)
-            local s = seleccionado(btn)
-            if s == true then
-                A.nota = "Slot " .. slot .. " (" .. stat .. ") equipado con " .. metodo .. "."
-                guardarCfg()
-            elseif okP then
-                A.nota = "Pulse slot " .. slot .. " con " .. metodo .. (s == false and " (no se ve seleccionado)" or " (sin confirmar)") .. "."
-            else
-                A.nota = "Fallo " .. metodo .. ": " .. H.corto(errP, 80)
-                A.metodo = A.metodo % #METODOS + 1
+            for k = 0, #METODOS - 1 do
+                local idx = (A.metodo - 1 + k) % #METODOS + 1
+                local nombre = METODOS[idx]
+                local okP, errP = pcall(PULSAR[nombre], btn, slot, stat)
+                task.wait(0.8)
+                local s = seleccionado(btn)
+                if s == true then
+                    A.metodo = idx
+                    guardarCfg()
+                    nota("Slot " .. slot .. " (" .. stat .. ") equipado con '" .. nombre .. "'.")
+                    return
+                end
+                if s == nil then
+                    nota("Pulse slot " .. slot .. " con '" .. nombre .. "' (no puedo confirmar).")
+                    return
+                end
+                if not okP then log("metodo " .. nombre .. " fallo: " .. H.corto(errP, 60)) end
             end
+            nota("Ningun metodo equipo el slot " .. slot .. " (" .. stat .. ").")
         end)
-        if not ok then A.nota = "Error al equipar: " .. H.corto(err, 80) end
+        if not ok then nota("Error al equipar: " .. H.corto(err, 80)) end
         A.equipando = false
     end)
+end
+
+-------------------------------------------------------------------
+-- CINTAS DE SPEED
+-------------------------------------------------------------------
+local function cframeDe(o)
+    if H.es(o, "BasePart") then return o.CFrame end
+    if H.es(o, "Model") then return o:GetPivot() end
+    return nil
+end
+
+-- La cinta (parte con tag TreadmillBelt) mas cercana a la zona
+local function elegirCinta(zonaPos)
+    local mejor, mejorD = nil, math.huge
+    for _, o in ipairs(S.Collection:GetTagged("TreadmillBelt")) do
+        local p, t = H.posicion(o)
+        local cf = cframeDe(o)
+        if p and t and cf then
+            local d = (p - zonaPos).Magnitude
+            if d < mejorD then
+                mejorD = d
+                local largoEnX = t.X >= t.Z
+                local eje = largoEnX and cf.RightVector or cf.LookVector
+                eje = Vector3.new(eje.X, 0, eje.Z)
+                if eje.Magnitude < 0.01 then eje = Vector3.new(1, 0, 0) end
+                mejor = {
+                    obj = o, pos = p, alto = t.Y, eje = eje.Unit,
+                    largo = math.max(t.X, t.Z), ancho = math.min(t.X, t.Z),
+                }
+            end
+        end
+    end
+    return mejor
 end
 
 -------------------------------------------------------------------
@@ -1212,7 +1236,7 @@ local function entregarQuest()
         local ok, err = pcall(function()
             local caja = H.buscar("Workspace.NPCs.Boom.ClickBox")
             if not caja then
-                A.nota = "No encuentro Workspace.NPCs.Boom.ClickBox."
+                nota("No encuentro Workspace.NPCs.Boom.ClickBox.")
                 return
             end
             local prompt = nil
@@ -1223,13 +1247,13 @@ local function entregarQuest()
             task.wait(0.8)
             if prompt and fireproximityprompt then
                 fireproximityprompt(prompt)
-                A.nota = "Hable con Boom (prompt Talk). Si sale dialogo, avanzalo."
+                nota("Hable con Boom (prompt Talk). Si sale dialogo, avanzalo.")
             else
-                A.nota = "Estoy junto a Boom pero falta el prompt o fireproximityprompt."
+                nota("Estoy junto a Boom pero falta el prompt o fireproximityprompt.")
             end
             A.zona = nil
         end)
-        if not ok then A.nota = "Error al entregar: " .. H.corto(err, 80) end
+        if not ok then nota("Error al entregar: " .. H.corto(err, 80)) end
     end)
 end
 
@@ -1244,6 +1268,8 @@ local function reiniciarSesion()
     A.ultimaEval = 0
     A.espera = 0
     A.equipadoStat = nil
+    A.cinta = nil
+    A.modoSpeed = "quieto"
 end
 
 local function paso()
@@ -1276,6 +1302,7 @@ local function paso()
         if objetivo ~= A.stat then
             A.stat = objetivo
             reiniciarSesion()
+            log("quest " .. q.n .. ": ahora entrena " .. objetivo)
         end
     end
 
@@ -1306,11 +1333,14 @@ local function paso()
             end
             if mejor ~= A.zona then
                 A.zona = mejor
+                A.cinta = nil
+                A.modoSpeed = "quieto"
                 teletransportar(mejor.pos)
                 A.sinGanar = 0
                 A.base, A.tBase = v, ahora
                 A.espera = ahora + 1.5
                 A.estado = "TP a " .. mejor.nombre .. " (x" .. mejor.mult .. ")"
+                log("zona " .. mejor.nombre .. " para " .. A.stat .. " (" .. fmt(v) .. ")")
                 return
             end
         end
@@ -1323,26 +1353,59 @@ local function paso()
         A.tBase = ahora + 4
     end
 
+    -- Speed: en las cintas hay que correr SOBRE la cinta (si no te saca de ella). En las demas
+    -- zonas se prueba primero QUIETO y, si no sube, corriendo. Agility: saltar.
+    local enCinta = false
+    if A.stat == "Speed" then
+        if A.zona.nombre == "Treadmills" then
+            if not A.cinta or not A.cinta.obj.Parent then A.cinta = elegirCinta(A.zona.pos) end
+            local c = A.cinta
+            if c then
+                enCinta = true
+                local rel = r.Position - c.pos
+                local lateral = Vector3.new(-c.eje.Z, 0, c.eje.X)
+                local fuera = math.abs(rel:Dot(c.eje)) > c.largo / 2 + 1
+                    or math.abs(rel:Dot(lateral)) > c.ancho / 2 + 1
+                    or r.Position.Y < c.pos.Y
+                    or r.Position.Y > c.pos.Y + c.alto / 2 + 10
+                if fuera then
+                    teletransportar(Vector3.new(c.pos.X, c.pos.Y + c.alto / 2, c.pos.Z))
+                    A.espera = ahora + 1
+                    return
+                end
+                local tope = c.largo / 2 - 4
+                local objetivo = c.pos + c.eje * (A.destino * tope)
+                objetivo = Vector3.new(objetivo.X, r.Position.Y, objetivo.Z)
+                local dx, dz = r.Position.X - objetivo.X, r.Position.Z - objetivo.Z
+                if math.sqrt(dx * dx + dz * dz) < 3 then
+                    A.destino = -A.destino
+                    objetivo = c.pos + c.eje * (A.destino * tope)
+                    objetivo = Vector3.new(objetivo.X, r.Position.Y, objetivo.Z)
+                end
+                h:MoveTo(objetivo)
+            else
+                nota("No encuentro cintas (tag TreadmillBelt).")
+            end
+        elseif A.modoSpeed == "correr" then
+            local c = A.zona.pos
+            local objetivo = c + Vector3.new(A.destino * 12, 0, 0)
+            local dx = r.Position.X - objetivo.X
+            local dz = r.Position.Z - objetivo.Z
+            if math.sqrt(dx * dx + dz * dz) < 4 then
+                A.destino = -A.destino
+                objetivo = c + Vector3.new(A.destino * 12, 0, 0)
+            end
+            h:MoveTo(objetivo)
+        end
+    elseif A.stat == "Agility" then
+        h.Jump = true
+    end
+
     -- mantenerse en la zona (muerte, empujon, etc.)
-    if not A.zona.virtual and (r.Position - A.zona.pos).Magnitude > 60 then
+    if not enCinta and not A.zona.virtual and (r.Position - A.zona.pos).Magnitude > 60 then
         teletransportar(A.zona.pos)
         A.espera = ahora + 1.5
         return
-    end
-
-    -- movimiento normal segun el stat
-    if A.stat == "Speed" then
-        local c = A.zona.pos
-        local objetivo = c + Vector3.new(A.destino * AMPLITUD, 0, 0)
-        local dx = r.Position.X - objetivo.X
-        local dz = r.Position.Z - objetivo.Z
-        if math.sqrt(dx * dx + dz * dz) < 4 then
-            A.destino = -A.destino
-            objetivo = c + Vector3.new(A.destino * AMPLITUD, 0, 0)
-        end
-        h:MoveTo(objetivo)
-    elseif A.stat == "Agility" then
-        h.Jump = true
     end
 
     -- comprobar que de verdad sube
@@ -1351,9 +1414,10 @@ local function paso()
     elseif ahora - A.tBase >= VENTANA then
         A.tBase = ahora
         A.sinGanar = A.sinGanar + 1
+        log("sin ganancia en " .. A.stat .. " (aviso " .. A.sinGanar .. ")")
+        if A.stat == "Speed" and A.zona.nombre ~= "Treadmills" then A.modoSpeed = "correr" end
         if A.sinGanar == 1 then
-            -- primer aviso: probar otro metodo de equipar y volver a la zona
-            A.metodo = A.metodo % #METODOS + 1
+            -- primer aviso: volver a equipar (otro metodo) y a la zona
             A.equipadoStat = nil
             if not A.zona.virtual then teletransportar(A.zona.pos) end
         elseif A.zona.virtual then
@@ -1362,6 +1426,7 @@ local function paso()
             A.equipadoStat = nil
         else
             A.fallidas[A.zona.nombre .. "|" .. A.stat] = true
+            log("zona " .. A.zona.nombre .. " marcada como fallida")
             A.zona = nil
             A.sinGanar = 0
         end
@@ -1374,11 +1439,16 @@ local function paso()
 end
 
 task.spawn(function()
+    local ticks = 0
     while corriendo do
         if A.activo then
             local ok, err = pcall(paso)
-            if not ok then A.estado = "Error: " .. H.corto(err, 120) end
-            pintar()
+            if not ok then
+                A.estado = "Error: " .. H.corto(err, 120)
+                log("ERROR " .. H.corto(err, 160))
+            end
+            ticks = ticks + 1
+            if ticks % 2 == 0 then pintar() end
         end
         task.wait(0.5)
     end
@@ -1388,7 +1458,9 @@ end)
 conectar(jugador.CharacterAdded, function()
     A.zona = nil
     A.equipadoStat = nil
+    A.cinta = nil
     A.espera = os.clock() + 2.5
+    log("personaje reaparecido")
 end)
 
 local function alternarAuto()
@@ -1398,9 +1470,11 @@ local function alternarAuto()
         A.zonas = leerZonas()
         A.t0 = os.clock()
         A.estado = "Iniciando..."
+        log("auto train ON (" .. A.stat .. ")")
     else
         A.estado = "Apagado."
         A.modoQuest = false
+        log("auto train OFF")
         local h, r = H.personaje()
         if h and r then pcall(function() h:MoveTo(r.Position) end) end
     end
@@ -1416,9 +1490,19 @@ local function alternarQuest()
             A.t0 = os.clock()
         end
         A.estado = "Auto quest de Boom: leyendo la quest..."
+        log("auto quest ON")
     else
         A.infoQuest = ""
+        log("auto quest OFF")
     end
+end
+
+local function elegirStat(s)
+    A.stat = s
+    reiniciarSesion()
+    A.t0 = os.clock()
+    guardarCfg()
+    log("stat elegido: " .. s)
 end
 
 local function irAZona()
@@ -1438,42 +1522,32 @@ local function irAZona()
 end
 
 -------------------------------------------------------------------
--- DIAGNOSTICO DEL HOTBAR (para ajustar el equipar si no funciona)
+-- DIAGNOSTICO (hotbar + cintas)
 -------------------------------------------------------------------
 local function diagnosticoHotbar()
     if E.generando then return end
     E.generando = true
     task.spawn(function()
         local ok, err = pcall(function()
-            local sec = H.seccion("DIAGNOSTICO HOTBAR", 300)
+            local sec = H.seccion("DIAGNOSTICO HOTBAR Y CINTAS", 400)
             local m = moduloStats()
-            H.add(sec, "VirtualInputManager: " .. tostring(pcall(function() return game:GetService("VirtualInputManager") end)))
+            H.add(sec, "VirtualInputManager: " .. tostring((pcall(function() return game:GetService("VirtualInputManager") end))))
             H.add(sec, "getconnections: " .. tostring(getconnections ~= nil) .. " | fireproximityprompt: " .. tostring(fireproximityprompt ~= nil))
-            H.add(sec, "StatModuleClient: " .. (m and "ok" or "no") .. " | SelectedColor=" .. (m and H.valor(rawget(m, "SelectedColor")) or "?")
+            H.add(sec, "SelectedColor=" .. (m and H.valor(rawget(m, "SelectedColor")) or "?")
                 .. " | DefaultColor=" .. (m and H.valor(rawget(m, "DefaultColor")) or "?"))
             H.add(sec, "Metodo actual: " .. METODOS[A.metodo])
-            for slot = 1, 6 do
-                H.add(sec, "## Slot " .. slot)
-                local candidatos = {}
-                for _, d in ipairs(pantallas:GetDescendants()) do
-                    if d.ClassName == "TextLabel" and d.Text == tostring(slot) then
-                        candidatos[#candidatos + 1] = d
-                    end
-                end
-                H.add(sec, "  TextLabels con ese numero: " .. #candidatos)
-                for i, d in ipairs(candidatos) do
-                    if i > 6 then break end
-                    H.add(sec, "   - " .. H.ruta(d) .. " | visible=" .. tostring(H.visible(d))
-                        .. " | y=" .. math.floor(d.AbsolutePosition.Y))
-                end
+            for slot = 1, 4 do
                 cacheBoton[slot] = nil
                 local btn = buscarBoton(slot)
+                H.add(sec, "## Main.Hotkeys." .. slot)
                 if btn then
-                    H.add(sec, "  ELEGIDO: " .. H.ruta(btn) .. " (" .. btn.ClassName .. ")")
-                    H.add(sec, "  pos=(" .. math.floor(btn.AbsolutePosition.X) .. "," .. math.floor(btn.AbsolutePosition.Y)
-                        .. ") tam=(" .. math.floor(btn.AbsoluteSize.X) .. "," .. math.floor(btn.AbsoluteSize.Y) .. ")")
-                    H.add(sec, "  seleccionado = " .. tostring(seleccionado(btn)))
-                    for _, nombre in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "TouchTap", "InputBegan" }) do
+                    H.add(sec, "  " .. btn.ClassName .. " pos=(" .. math.floor(btn.AbsolutePosition.X) .. ","
+                        .. math.floor(btn.AbsolutePosition.Y) .. ") tam=(" .. math.floor(btn.AbsoluteSize.X) .. ","
+                        .. math.floor(btn.AbsoluteSize.Y) .. ") seleccionado=" .. tostring(seleccionado(btn)))
+                    for i, c in ipairs(coloresIcono(btn)) do
+                        H.add(sec, "  color icono " .. i .. " = " .. H.valor(c))
+                    end
+                    for _, nombre in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "TouchTap" }) do
                         local okS, sig = pcall(function() return btn[nombre] end)
                         local n = "-"
                         if okS and sig and getconnections then
@@ -1482,28 +1556,40 @@ local function diagnosticoHotbar()
                         end
                         H.add(sec, "  conexiones " .. nombre .. ": " .. n)
                     end
-                    local lista = { btn }
-                    for i, d in ipairs(btn:GetDescendants()) do
-                        if i > 12 then break end
-                        lista[#lista + 1] = d
-                    end
-                    for _, o in ipairs(lista) do
-                        for _, par in ipairs(coloresDe(o)) do
-                            H.add(sec, "  color " .. o.Name .. "." .. par[1] .. " = " .. H.valor(par[2]))
-                        end
-                    end
                 else
-                    H.add(sec, "  (no se encontro boton)")
+                    H.add(sec, "  (no existe)")
                 end
             end
+
+            H.add(sec, "## Cintas (tag TreadmillBelt)")
+            for i, o in ipairs(S.Collection:GetTagged("TreadmillBelt")) do
+                if i > 12 then break end
+                local p, t = H.posicion(o)
+                local cf = cframeDe(o)
+                local vel = H.es(o, "BasePart") and o.AssemblyLinearVelocity or nil
+                H.add(sec, "  " .. H.ruta(o) .. " (" .. o.ClassName .. ")")
+                H.add(sec, "     " .. (p and ("pos=(" .. H.v3(p) .. ")") or "pos=?") .. " " .. (t and ("tam=(" .. H.v3(t) .. ")") or "")
+                    .. (cf and (" mira=(" .. H.v3(cf.LookVector) .. ")") or "")
+                    .. (vel and (" vel=(" .. H.v3(vel) .. ")") or ""))
+                H.add(sec, "     " .. H.etiquetas(o, false))
+                local hijos = {}
+                for _, h in ipairs(o:GetChildren()) do hijos[#hijos + 1] = h.Name .. "(" .. h.ClassName .. ")" end
+                H.add(sec, "     hijos: " .. table.concat(hijos, ", "))
+            end
+            local zT = nil
+            for _, z in ipairs(A.zonas) do
+                if z.nombre == "Treadmills" then zT = z end
+            end
+            if zT then H.add(sec, "Zona Treadmills: " .. H.valor(zT.pos)) end
+
             local lineas = {}
             for _, l in ipairs(sec.lineas) do lineas[#lineas + 1] = l end
             local trozos = H.trocear(sec.titulo, lineas)
-            E.archivoDump = U.cerrarTrozos("hotbar", trozos, "afs_hotbar_" .. PID .. ".txt")
+            E.archivoDump = U.cerrarTrozos("diag", trozos, "afs_diag_" .. PID .. ".txt")
             U.listaTrozos("Train", trozos)
-            A.nota = "Diagnostico hotbar listo: botones de copiar al final de la pestana."
+            nota("Diagnostico listo: botones de copiar al final de la pestana.")
         end)
-        if not ok then A.nota = "Error en diagnostico: " .. H.corto(err, 100) end
+        if not ok then nota("Error en diagnostico: " .. H.corto(err, 100)) end
         E.generando = false
         pintar()
     end)
@@ -1652,6 +1738,316 @@ local function generarQuests()
 end
 
 
+-------------------------------------------------------------------
+-- TP MANUAL A ZONAS DE FARMEO (aparte del auto train / auto quest)
+-------------------------------------------------------------------
+E.estadoTP = "Elige una zona de la lista para teletransportarte."
+
+local function tpAZona(z)
+    local destino = z.pos
+    if z.nombre == "Treadmills" then
+        -- en las cintas hay que caer SOBRE una cinta
+        local c = elegirCinta(z.pos)
+        if c then destino = Vector3.new(c.pos.X, c.pos.Y + c.alto / 2, c.pos.Z) end
+    end
+    if teletransportar(destino) then
+        E.estadoTP = "TP a " .. z.nombre .. " (" .. z.stat .. ", x" .. tostring(z.mult) .. ")."
+    else
+        E.estadoTP = "No hay personaje para teletransportar."
+    end
+    log("TP manual: " .. E.estadoTP)
+end
+
+-- Lista ordenada por stat y requisito; marca las que ya cumples
+local function opcionesZonas()
+    if #A.zonas == 0 then A.zonas = leerZonas() end
+    local lista = {}
+    for _, z in ipairs(A.zonas) do lista[#lista + 1] = z end
+    table.sort(lista, function(a, b)
+        if a.stat ~= b.stat then return a.stat < b.stat end
+        return a.req < b.req
+    end)
+    local items = {}
+    for _, z in ipairs(lista) do
+        local v = leerStat(z.stat)
+        local cumple = v ~= nil and v >= z.req
+        items[#items + 1] = {
+            texto = string.format("%s | %s | req %s | x%s%s", z.stat, z.nombre, fmt(z.req),
+                tostring(z.mult), cumple and "" or "  (te falta)"),
+            valor = z,
+            marcado = cumple,
+        }
+    end
+    return items
+end
+
+-------------------------------------------------------------------
+-- CODIGOS: se escriben en la caja de codigos DEL JUEGO y se pulsa SU boton
+-- (asi el servidor recibe exactamente lo que enviaria la interfaz).
+-- Se confirma mirando Data.Codes.
+-------------------------------------------------------------------
+local PALABRAS_BOTON = { "redeem", "redimir", "submit", "enter", "claim", "canjear", "confirm" }
+local estadoCodigos = "Pega tus codigos (uno por linea) y pulsa Canjear."
+
+local function listaCodigos(texto)
+    local lista, visto = {}, {}
+    for c in texto:gmatch("[^%s,;]+") do
+        local clave = c:lower()
+        if not visto[clave] then
+            visto[clave] = true
+            lista[#lista + 1] = c
+        end
+    end
+    return lista
+end
+
+local function yaCanjeado(codigo)
+    local d = datos()
+    local cs = d and rawget(d, "Codes")
+    if type(cs) ~= "table" then return false end
+    local objetivo = codigo:lower()
+    for k, v in pairs(cs) do
+        if tostring(k):lower() == objetivo or tostring(v):lower() == objetivo then return true end
+    end
+    return false
+end
+
+-- Nombre + texto propio y de sus hijos (los botones del juego llevan el texto en un TextLabel hijo)
+local function textoCompleto(o)
+    local t = o.Name
+    if H.es(o, "TextButton") or H.es(o, "TextLabel") then t = t .. " " .. o.Text end
+    local n = 0
+    for _, h in ipairs(o:GetDescendants()) do
+        n = n + 1
+        if n > 6 then break end
+        if h.ClassName == "TextLabel" or h.ClassName == "TextButton" then t = t .. " " .. h.Text end
+    end
+    return t:lower()
+end
+
+-- La caja cuyo nombre/placeholder/ancestros digan "code" y el boton de canjear cercano
+local function buscarUICodigos()
+    for _, d in ipairs(pantallas:GetDescendants()) do
+        if d.ClassName == "TextBox" then
+            local pistas = (d.Name .. " " .. d.PlaceholderText):lower()
+            local p = d.Parent
+            for _ = 1, 3 do
+                if p and p ~= pantallas then
+                    pistas = pistas .. " " .. p.Name:lower()
+                    p = p.Parent
+                end
+            end
+            if pistas:find("code", 1, true) or pistas:find("codigo", 1, true) then
+                local anc = d.Parent
+                for _ = 1, 3 do
+                    if not anc or anc == pantallas then break end
+                    local revisados = 0
+                    for _, o in ipairs(anc:GetDescendants()) do
+                        revisados = revisados + 1
+                        if revisados > 80 then break end
+                        if H.es(o, "GuiButton") then
+                            local t = textoCompleto(o)
+                            for _, w in ipairs(PALABRAS_BOTON) do
+                                if t:find(w, 1, true) then return d, o end
+                            end
+                        end
+                    end
+                    anc = anc.Parent
+                end
+                return d, nil
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function canjearCodigos()
+    if A.canjeando then return end
+    local lista = listaCodigos(A.codigos)
+    if #lista == 0 then
+        estadoCodigos = "No hay codigos que canjear."
+        return
+    end
+    A.canjeando = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local caja, boton = buscarUICodigos()
+            if not caja then
+                estadoCodigos = "No encuentro la caja de codigos del juego. Abre su menu de codigos y reintenta."
+                return
+            end
+            if not boton then
+                estadoCodigos = "Encontre la caja de codigos pero no su boton de canjear."
+                return
+            end
+            local resultados = {}
+            for i, codigo in ipairs(lista) do
+                estadoCodigos = "Canjeando " .. i .. "/" .. #lista .. ": " .. codigo
+                pintar()
+                if yaCanjeado(codigo) then
+                    resultados[#resultados + 1] = codigo .. ": ya canjeado"
+                else
+                    caja.Text = codigo
+                    task.wait(0.3)
+                    local confirmado = false
+                    for _, nombre in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down" }) do
+                        pcall(dispararSenal, boton, nombre)
+                        task.wait(1.5)
+                        if yaCanjeado(codigo) then
+                            confirmado = true
+                            break
+                        end
+                    end
+                    resultados[#resultados + 1] = codigo .. (confirmado and ": CANJEADO" or ": sin confirmar")
+                end
+            end
+            estadoCodigos = table.concat(resultados, " | ")
+            log("codigos: " .. estadoCodigos)
+        end)
+        if not ok then estadoCodigos = "Error: " .. H.corto(err, 100) end
+        A.canjeando = false
+        pintar()
+    end)
+end
+
+-------------------------------------------------------------------
+-- DIAGNOSTICO DE TOQUES
+-- Durante unos segundos registra TODO lo que pasa al tocar (slots, botones, lo que sea):
+--  * llamadas del cliente a las funciones de StatModuleClient y a los manejadores
+--    de los botones del hotbar (con argumentos y quien las llamo)
+--  * los eventos crudos del boton y el tipo de entrada
+--  * los remotos que se disparan (con argumentos y respuesta)
+-- Al terminar copia todo al portapapeles.
+-------------------------------------------------------------------
+local T = { activo = false, lineas = {}, cabecera = {}, inicio = 0, conns = {}, dur = 20, durs = { 15, 20, 40 } }
+entorno.AFS_Toques = T
+entorno.AFS_Ganchos = entorno.AFS_Ganchos or {}
+
+function T.registrar(nombre, args)
+    local texto = (H.argumentos(args):gsub("\n", " "))
+    local origen = H.corto(debug.traceback("", 3), 220)
+    T.lineas[#T.lineas + 1] = string.format("+%.2fs %s | %s | desde: %s", os.clock() - T.inicio, nombre, texto, origen)
+end
+
+local function tlog(texto)
+    T.lineas[#T.lineas + 1] = string.format("+%.2fs %s", os.clock() - T.inicio, texto)
+end
+
+-- Engancha una funcion del juego para registrar sus llamadas (sigue ejecutando la original)
+local function ganchar(f, nombre)
+    if type(f) ~= "function" or not hookfunction then return false end
+    if entorno.AFS_Ganchos[f] then return true end
+    local viejo
+    local ok = pcall(function()
+        viejo = hookfunction(f, function(...)
+            local t = entorno.AFS_Toques
+            if t and t.activo then pcall(t.registrar, nombre, table.pack(...)) end
+            return viejo(...)
+        end)
+    end)
+    if ok then entorno.AFS_Ganchos[f] = true end
+    return ok
+end
+
+local function origenDe(f)
+    if type(f) ~= "function" then return "?" end
+    local ok, src, linea = pcall(debug.info, f, "sl")
+    if ok then return tostring(src) .. ":" .. tostring(linea) end
+    return "?"
+end
+
+local function finalizarToques()
+    T.activo = false
+    for _, c in ipairs(T.conns) do pcall(function() c:Disconnect() end) end
+    T.conns = {}
+    local L = { "== DIAGNOSTICO DE TOQUES ==" }
+    for _, l in ipairs(T.cabecera) do L[#L + 1] = l end
+    L[#L + 1] = "-- Eventos del cliente (por tiempo)"
+    if #T.lineas == 0 then L[#L + 1] = "(ninguno: no se registro ninguna llamada ni toque)" end
+    for _, l in ipairs(T.lineas) do L[#L + 1] = l end
+    L[#L + 1] = "-- Remotos"
+    for _, l in ipairs(construirReporte()) do L[#L + 1] = l end
+    local trozos = H.trocear("TOQUES Y REMOTOS", L)
+    E.archivoCap = U.cerrarTrozos("toques", trozos, "afs_toques_" .. PID .. ".txt")
+    U.listaTrozos("Captura", trozos)
+    local textos = {}
+    for _, t in ipairs(trozos) do textos[#textos + 1] = t.texto end
+    local todo = table.concat(textos, "\n\n")
+    local copiado = H.copiar(#todo <= 60000 and todo or trozos[1].texto)
+    E.estadoCap = string.format("Toques listos: %d trozos, %d caracteres. %s", #trozos, #todo,
+        copiado and "Copiado al portapapeles." or "Sin portapapeles: usa los botones o el archivo.")
+    log("diagnostico de toques terminado")
+    pintar()
+end
+
+local function iniciarToques()
+    if C.activo or T.activo then return end
+    T.lineas, T.cabecera, T.conns = {}, {}, {}
+    T.inicio = os.clock()
+    local cab = T.cabecera
+    local m = moduloStats()
+    if m then
+        for _, nombre in ipairs({ "ActivateKey", "SelectKey", "RemoveKey", "SendToServer", "Click", "SuccessReturned" }) do
+            local f = rawget(m, nombre)
+            cab[#cab + 1] = "StatModuleClient." .. nombre .. " -> "
+                .. (ganchar(f, "StatModuleClient." .. nombre) and "enganchada" or "NO enganchada")
+                .. " (" .. origenDe(f) .. ")"
+        end
+    else
+        cab[#cab + 1] = "StatModuleClient no disponible"
+    end
+    for slot = 1, 4 do
+        local btn = buscarBoton(slot)
+        if btn then
+            for _, sig in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down" }) do
+                local okS, s = pcall(function() return btn[sig] end)
+                if okS and s then
+                    if getconnections then
+                        local okC, cs = pcall(getconnections, s)
+                        if okC then
+                            for i, c in ipairs(cs) do
+                                local f = c.Function
+                                local etiqueta = "Hotkeys." .. slot .. "." .. sig .. "#" .. i
+                                cab[#cab + 1] = etiqueta .. " -> "
+                                    .. (ganchar(f, etiqueta) and "enganchado" or "NO enganchado") .. " (" .. origenDe(f) .. ")"
+                            end
+                        end
+                    end
+                    T.conns[#T.conns + 1] = s:Connect(function(entrada)
+                        local tipo = ""
+                        if typeof(entrada) == "Instance" then
+                            tipo = " entrada=" .. tostring(entrada.UserInputType) .. "/" .. tostring(entrada.UserInputState)
+                        end
+                        tlog("EVENTO Hotkeys." .. slot .. "." .. sig .. tipo)
+                    end)
+                end
+            end
+            T.conns[#T.conns + 1] = btn.InputBegan:Connect(function(entrada)
+                tlog("EVENTO Hotkeys." .. slot .. ".InputBegan " .. tostring(entrada.UserInputType))
+            end)
+            cab[#cab + 1] = "Hotkeys." .. slot .. " seleccionado=" .. tostring(seleccionado(btn))
+        else
+            cab[#cab + 1] = "No existe Main.Hotkeys." .. slot
+        end
+    end
+    if not hookfunction then cab[#cab + 1] = "AVISO: sin hookfunction; solo se registran eventos y remotos." end
+
+    T.activo = true
+    C.alTerminar = finalizarToques
+    local previa = CONFIG.duracion
+    CONFIG.duracion = T.dur
+    iniciarCaptura()
+    CONFIG.duracion = previa
+    if not C.activo then
+        -- la captura no arranco (por ejemplo, sin hookmetamethod)
+        T.activo = false
+        C.alTerminar = nil
+        for _, c in ipairs(T.conns) do pcall(function() c:Disconnect() end) end
+        T.conns = {}
+    end
+end
+
+
 -- Anti-AFK
 table.insert(conexiones, jugador.Idled:Connect(function()
     if not E.antiAFK then return end
@@ -1662,14 +2058,69 @@ table.insert(conexiones, jugador.Idled:Connect(function()
 end))
 
 -------------------------------------------------------------------
+-- SELECTOR MODAL DESPLAZABLE (stats, zonas de TP)
+-------------------------------------------------------------------
+local modal = crear("Frame", ventana, {
+    Size = UDim2.new(1, -16, 1, -46), Position = UDim2.fromOffset(8, 38),
+    BackgroundColor3 = FONDO, BorderSizePixel = 0, Visible = false, Active = true, ZIndex = 20,
+})
+redondear(modal, 8)
+local modalTitulo = crear("TextLabel", modal, {
+    Size = UDim2.new(1, -16, 0, 26), Position = UDim2.fromOffset(8, 2),
+    BackgroundTransparency = 1, TextColor3 = TEXTO, TextSize = 14, Font = Enum.Font.GothamBold,
+    Text = "", TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 21,
+})
+local modalLista = crear("ScrollingFrame", modal, {
+    Size = UDim2.new(1, -16, 1, -76), Position = UDim2.fromOffset(8, 30),
+    BackgroundColor3 = PANEL, BorderSizePixel = 0, ScrollBarThickness = 4,
+    CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 21,
+})
+redondear(modalLista, 6)
+crear("UIListLayout", modalLista, { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder })
+local modalCerrar = crear("TextButton", modal, {
+    Size = UDim2.new(1, -16, 0, 30), Position = UDim2.new(0, 8, 1, -38),
+    BackgroundColor3 = GRIS, TextColor3 = TEXTO, TextSize = 13, Font = Enum.Font.GothamMedium,
+    Text = "Cerrar", ZIndex = 21,
+})
+redondear(modalCerrar, 6)
+conectar(modalCerrar.Activated, function() modal.Visible = false end)
+
+local botonesModal = {}
+-- items = { { texto = "...", valor = x, marcado = bool }, ... }
+local function abrirModal(titulo, items, alElegir)
+    modalTitulo.Text = titulo
+    for _, b in ipairs(botonesModal) do pcall(function() b:Destroy() end) end
+    botonesModal = {}
+    for i, it in ipairs(items) do
+        local b = crear("TextButton", modalLista, {
+            Size = UDim2.new(1, -8, 0, 34), LayoutOrder = i,
+            BackgroundColor3 = it.marcado and ACENTO or FONDO, TextColor3 = TEXTO, TextSize = 12,
+            Font = Enum.Font.GothamMedium, Text = it.texto, TextWrapped = true, ZIndex = 22,
+        })
+        redondear(b, 6)
+        conectar(b.Activated, function()
+            modal.Visible = false
+            local ok, err = pcall(alElegir, it.valor)
+            if not ok then warn("[AFS] " .. tostring(err)) end
+            pintar()
+        end)
+        botonesModal[#botonesModal + 1] = b
+    end
+    modalLista.CanvasPosition = Vector2.new(0, 0)
+    modal.Visible = true
+end
+
+-------------------------------------------------------------------
 -- PAGINAS
 -------------------------------------------------------------------
 local function textoInfo()
     local L = {
         "Executor: " .. H.executor(),
         "PlaceId " .. PID .. " | GameId " .. tostring(game.GameId),
-        "Fase 1 v2: auto train de los 6 stats + auto quest de Boom.",
-        "Equipar = pulsar el slot 1/2/3/4 del hotbar (toque, boton, tecla o remoto).",
+        "Train: auto train de los 6 stats + auto quest de Boom.",
+        "TP: teletransporte manual a las zonas.",
+        "Captura: incluye el diagnostico de toques (se copia solo).",
+        "Log de lo que hace el script: afs_log_" .. PID .. ".txt",
     }
     if not (hookmetamethod and getnamecallmethod) then
         L[#L + 1] = "AVISO: sin hookmetamethod, la pestana Captura NO funcionara."
@@ -1679,7 +2130,7 @@ end
 
 -- INFO
 local pInfo = pagina("Info", 1)
-local infoTxt = bloque(pInfo, 112)
+local infoTxt = bloque(pInfo, 128)
 infoTxt.Text = textoInfo()
 interruptor(pInfo, "Anti-AFK", function() return E.antiAFK end,
     function() E.antiAFK = not E.antiAFK end)
@@ -1695,33 +2146,72 @@ table.insert(refrescos, function()
 end)
 interruptor(pTrain, "Auto train", function() return A.activo end, alternarAuto)
 interruptor(pTrain, "Auto quest (Boom)", function() return A.modoQuest end, alternarQuest)
-boton(pTrain, function() return "Stat: " .. A.stat .. " (cambiar)" end, function()
-    local idx = 1
-    for i, s in ipairs(STATS) do
-        if s == A.stat then idx = i end
+boton(pTrain, function() return "Stat: " .. A.stat .. "  (elegir)" end, function()
+    local items = {}
+    for _, s in ipairs(STATS) do
+        items[#items + 1] = { texto = s, valor = s, marcado = (s == A.stat) }
     end
-    A.stat = STATS[idx % #STATS + 1]
-    reiniciarSesion()
-    A.t0 = os.clock()
-    guardarCfg()
+    abrirModal("Elegir stat a entrenar", items, elegirStat)
 end)
 boton(pTrain, "TP a la mejor zona", irAZona)
-boton(pTrain, "Diagnostico hotbar", diagnosticoHotbar)
+boton(pTrain, "Diagnostico (hotbar y cintas)", diagnosticoHotbar)
+
+-- TP
+local pTP = pagina("TP", 3)
+local tpTxt = bloque(pTP, 70)
+table.insert(refrescos, function() tpTxt.Text = E.estadoTP end)
+boton(pTP, "Elegir zona y teletransportar", function()
+    abrirModal("Teletransportar a...", opcionesZonas(), tpAZona)
+end)
+
+-- CODIGOS
+local pCod = pagina("Codigos", 4)
+local codTxt = bloque(pCod, 70)
+table.insert(refrescos, function() codTxt.Text = estadoCodigos end)
+local codBox = fila(pCod, "TextBox")
+codBox.Size = UDim2.new(1, -6, 0, 96)
+codBox.MultiLine = true
+codBox.ClearTextOnFocus = false
+codBox.TextXAlignment = Enum.TextXAlignment.Left
+codBox.TextYAlignment = Enum.TextYAlignment.Top
+codBox.PlaceholderText = "Un codigo por linea"
+codBox.Text = A.codigos
+conectar(codBox.FocusLost, function()
+    A.codigos = codBox.Text
+    guardarCfg()
+end)
+boton(pCod, function() return A.canjeando and "Canjeando..." or "Canjear codigos" end, function()
+    A.codigos = codBox.Text
+    guardarCfg()
+    canjearCodigos()
+end)
+interruptor(pCod, "Canjear al iniciar", function() return A.autoCodigos end, function()
+    A.autoCodigos = not A.autoCodigos
+    guardarCfg()
+end)
 
 -- CAPTURA
-local pCap = pagina("Captura", 3)
+local pCap = pagina("Captura", 5)
 local capTxt = bloque(pCap, 92)
 table.insert(refrescos, function() capTxt.Text = E.estadoCap end)
 boton(pCap, function()
+    if T.activo then return "Diagnostico de toques en curso..." end
+    return "Diagnostico de toques (" .. T.dur .. " s)"
+end, iniciarToques)
+boton(pCap, function() return "Duracion de toques: " .. T.dur .. " s (cambiar)" end, function()
+    if T.activo or C.activo then return end
+    T.dur = siguienteValor(T.durs, T.dur)
+end)
+boton(pCap, function()
     if C.activo then return "Detener ahora" end
-    return "Iniciar captura (" .. CONFIG.duracion .. " s)"
+    return "Captura de remotos (" .. CONFIG.duracion .. " s)"
 end, iniciarCaptura)
 boton(pCap, function()
     return C.activo and ("Marca " .. (#C.marcas + 1)) or "Marca (solo durante captura)"
 end, function()
     if C.activo then C.marcas[#C.marcas + 1] = os.clock() - C.inicio end
 end)
-boton(pCap, function() return "Duracion: " .. CONFIG.duracion .. " s (cambiar)" end,
+boton(pCap, function() return "Duracion captura: " .. CONFIG.duracion .. " s (cambiar)" end,
     function()
         if C.activo then return end
         CONFIG.duracion = siguienteValor(CONFIG.duraciones, CONFIG.duracion)
@@ -1729,7 +2219,7 @@ boton(pCap, function() return "Duracion: " .. CONFIG.duracion .. " s (cambiar)" 
 
 -- QUESTS (diagnostico)
 E.estadoDump = "Pulsa 'Volcar quests' y pega los trozos."
-local pQ = pagina("Quests", 4)
+local pQ = pagina("Quests", 6)
 local qTxt = bloque(pQ, 62)
 table.insert(refrescos, function() qTxt.Text = E.estadoDump end)
 boton(pQ, function() return E.generando and "Generando..." or "Volcar quests" end, generarQuests)
@@ -1738,7 +2228,9 @@ local function detener()
     corriendo = false
     A.activo = false
     C.activo = false
+    T.activo = false
     entorno.AFS_Cap0b = nil
+    entorno.AFS_Toques = nil
     for _, c in ipairs(conexiones) do
         pcall(function() c:Disconnect() end)
     end
@@ -1756,4 +2248,12 @@ local okGui = pcall(function()
 end)
 if not okGui then gui.Parent = pantallas end
 
-print("[AFS Fase 1] cargado. Executor: " .. H.executor() .. " | PlaceId " .. PID)
+-- Canje automatico de codigos al iniciar (si lo activaste)
+if A.autoCodigos and A.codigos ~= "" then
+    task.spawn(function()
+        task.wait(8)
+        if corriendo then canjearCodigos() end
+    end)
+end
+
+print("[AFS Fase 1 v3] cargado. Executor: " .. H.executor() .. " | PlaceId " .. PID)
