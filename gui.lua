@@ -38,10 +38,17 @@ local ThemeLibrary = {
 	theme("BlackRed", "Black & Red", "050505", "570A14", "ASSET_ID_BLACKRED", 0.4),
 }
 
--- Tema animado: hoja de sprites de 25 cuadros 
-local gifTheme = theme("GifAnime", "GifAnime", "12282C", "05070A", "https://i.imgur.com/AcjMIjZ.jpeg", 0.35)
-gifTheme.Sheet = { Cols = 4, W = 256, H = 143, Frames = 25, Delay = 0.13 }
-table.insert(ThemeLibrary, gifTheme)
+-- Temas animados: 2 hojas por GIF (3 columnas), subidas al repo
+local Repo = "https://raw.githubusercontent.com/WilderYT/XproDHub/main/"
+local function gifTheme(id, name, a, b, file, sheet)
+	local t = theme(id, name, a, b, Repo .. file .. "_1.jpg", 0.35)
+	sheet.Urls = { t.Image, Repo .. file .. "_2.jpg" }
+	t.Sheet = sheet
+	table.insert(ThemeLibrary, t)
+end
+gifTheme("SungJinWoo", "Sung Jin Woo", "1B1440", "05070A", "sung", { W = 341, H = 191, PerSheet = 15, Frames = 30, Delay = 0.107 })
+gifTheme("GifAnime", "GifAnime", "12282C", "05070A", "gifanime", { W = 341, H = 191, PerSheet = 15, Frames = 25, Delay = 0.130 })
+gifTheme("Cat", "Cat", "3A2A33", "0B0A12", "cat", { W = 341, H = 252, PerSheet = 12, Frames = 24, Delay = 0.077 })
 
 -- 4. SETTINGS (archivo si existe writefile; si no, solo la sesión)
 local Settings = { Theme = "DefaultDark", Notify = true, PillX = 0.5, PillY = 0.1 }
@@ -281,7 +288,7 @@ end
 local function setFrame(img, t, index)
 	local s = t.Sheet
 	img.ImageRectSize = s and Vector2.new(s.W, s.H) or Vector2.zero
-	img.ImageRectOffset = s and Vector2.new(index % s.Cols * s.W, index // s.Cols * s.H) or Vector2.zero
+	img.ImageRectOffset = s and Vector2.new(index % s.PerSheet % 3 * s.W, index % s.PerSheet // 3 * s.H) or Vector2.zero
 end
 local function findTheme(id)
 	for _, t in ipairs(ThemeLibrary) do if t.Id == id then return t end end
@@ -291,13 +298,27 @@ local function applyTheme(id)
 	local t = findTheme(id)
 	Settings.Theme = t.Id
 	backGradient.Color = ColorSequence.new(t.A, t.B)
+	art.Image = ""
 	setFrame(art, t, 0)
-	art.Image = asset(t.Image)
-	if art.Image == "" and t.Image:match("^https://") then notify("Imagen no cargó", imageError, "Error", 8) end
-	art.ImageTransparency = 1
 	shade.BackgroundTransparency = 1
-	tween(art, { ImageTransparency = 0 }, 0.35)
-	tween(shade, { BackgroundTransparency = 1 - t.Overlay }, 0.35)
+	task.spawn(function()
+		local first = asset(t.Image)
+		if t.Sheet and not t.Sheet.Ids then
+			local ids = { first, asset(t.Sheet.Urls[2]) }
+			if ids[1] ~= "" and ids[2] ~= "" then
+				pcall(function() game:GetService("ContentProvider"):PreloadAsync(ids) end)
+				t.Sheet.Ids = ids
+			end
+		end
+		if Settings.Theme ~= t.Id then return end
+		art.ImageTransparency = 1
+		art.Image = first
+		tween(art, { ImageTransparency = 0 }, 0.35)
+		tween(shade, { BackgroundTransparency = 1 - t.Overlay }, 0.35)
+		if t.Image:match("^https://") and (first == "" or (t.Sheet and not t.Sheet.Ids)) then
+			notify("Imagen no cargó", imageError, "Error", 8)
+		end
+	end)
 	save()
 end
 local function preview(parent, t, size, pos)
@@ -646,7 +667,13 @@ connect(RunService.RenderStepped, function()
 	frames += 1
 	local now = os.clock()
 	local th = findTheme(Settings.Theme)
-	if th.Sheet and main.Visible then setFrame(art, th, math.floor(now / th.Sheet.Delay) % th.Sheet.Frames) end
+	local sheet = th.Sheet
+	if sheet and sheet.Ids and main.Visible then
+		local index = math.floor(now / sheet.Delay) % sheet.Frames
+		local page = sheet.Ids[index // sheet.PerSheet + 1]
+		if art.Image ~= page then art.Image = page end
+		setFrame(art, th, index)
+	end
 	if now - last < 1 then return end
 	fps.Text = tostring(math.floor(frames / (now - last) + 0.5))
 	frames, last = 0, now
@@ -660,7 +687,7 @@ end)
 
 if gui.AbsoluteSize.X == 0 then gui:GetPropertyChangedSignal("AbsoluteSize"):Wait() end
 relayout()
-task.spawn(applyTheme, Settings.Theme)
+applyTheme(Settings.Theme)
 showTab("Home")
 main.Size = UDim2.fromOffset(fullSize.X.Offset * 0.85, fullSize.Y.Offset * 0.85)
 tween(main, { Size = fullSize }, 0.3)
