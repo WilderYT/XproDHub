@@ -126,6 +126,13 @@ local function asset(id) -- rbxassetid:// o link directo https
 	if imageCache[id] then return imageCache[id] end
 	local custom = getcustomasset or getsynasset
 	if not (writefile and custom) then imageError = "Sin getcustomasset" return "" end
+	local base = "BrawlEmpire_" .. id:gsub("%W", ""):sub(-30)
+	for _, ext in ipairs({ ".png", ".jpg" }) do -- ya descargada: carga al instante
+		if isfile and isfile(base .. ext) then
+			local ok, result = pcall(custom, base .. ext)
+			if ok then imageCache[id] = result return result end
+		end
+	end
 	local stage = "Falló la descarga"
 	local ok, result = pcall(function()
 		local send = request or http_request or (syn and syn.request)
