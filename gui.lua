@@ -115,29 +115,38 @@ local function scroller(parent, size, pos, horizontal)
 		AutomaticCanvasSize = horizontal and Enum.AutomaticSize.X or Enum.AutomaticSize.Y,
 		ScrollingDirection = horizontal and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y }, parent)
 end
-local imageCache = {}
-local function asset(id) -- acepta rbxassetid:// o link directo https (requiere getcustomasset)
-	if string.match(id, "^rbxassetid://%d+$") then return id end
-	if not (string.match(id, "^https://") and writefile and getcustomasset) then return "" end
-	if not imageCache[id] then
-		local ok, result = pcall(function()
-			local data = game:HttpGet(id)
-			local ext = (data:sub(1, 4) == "\137PNG" and ".png") or (data:sub(1, 2) == "\255\216" and ".jpg")
-			assert(ext, "el link no es una imagen PNG/JPG")
-			local file = "BrawlEmpire_" .. id:gsub("%W", ""):sub(-40) .. ext
-			writefile(file, data)
-			return getcustomasset(file)
-		end)
-		if not ok then warn("BrawlEmpire imagen:", result) end
-		imageCache[id] = ok and result or ""
+local imageCache, imageError = {}, ""
+local function asset(id) -- rbxassetid:// o link directo https
+	if id == "" or id:match("^rbxassetid://%d+$") then return id end
+	if not id:match("^https://") then return "" end
+	if imageCache[id] then return imageCache[id] end
+	local custom = getcustomasset or getsynasset
+	if not (writefile and custom) then imageError = "Sin getcustomasset" return "" end
+	local stage = "Falló la descarga"
+	local ok, result = pcall(function()
+		local data = game:HttpGet(id)
+		stage = "El link no dio una imagen"
+		local ext = (data:sub(1, 4) == "\137PNG" and ".png") or (data:sub(1, 2) == "\255\216" and ".jpg")
+		assert(ext)
+		stage = "Falló writefile"
+		local file = "BrawlEmpire_" .. id:gsub("%W", ""):sub(-30) .. ext
+		writefile(file, data)
+		stage = "Falló getcustomasset"
+		return custom(file)
+	end)
+	if not ok then
+		imageError = stage
+		warn("BrawlEmpire imagen:", stage, result)
+		return ""
 	end
-	return imageCache[id]
+	imageCache[id] = result
+	return result
 end
 
 -- 6. GUI ROOT
 local old = playerGui:FindFirstChild("BrawlEmpire")
 if old then old:Destroy() end
-local gui = new("ScreenGui", { Name = "BrawlEmpire", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50 }, playerGui)
+local gui = new("ScreenGui", { Name = "BrawlEmpire", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50, AutoLocalize = false }, playerGui)
 local connections = {}
 local function connect(signal, fn) table.insert(connections, signal:Connect(fn)) end
 
@@ -180,13 +189,17 @@ local main = box(gui, UDim2.fromOffset(720, 430), UDim2.fromScale(0.5, 0.5), C.B
 round(main, 14) line(main)
 local backdrop = box(main, UDim2.fromScale(1, 1), nil, Color3.new(1, 1, 1))
 round(backdrop, 14)
+backdrop.ZIndex = 1
 local backGradient = gradient(backdrop, C.Bg, C.Panel, 35)
 local art = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop }, main)
 round(art, 14)
+art.ZIndex = 2
 local shade = box(main, UDim2.fromScale(1, 1), nil, C.Bg, { BackgroundTransparency = 1 })
 round(shade, 14)
+shade.ZIndex = 3
 
 local header = box(main, UDim2.new(1, 0, 0, 52))
+header.ZIndex = 4
 local brand = box(header, UDim2.fromOffset(178, 52), nil, nil, { Active = true })
 local function logo(parent, pos)
 	local l = box(parent, UDim2.fromOffset(30, 30), pos, Color3.new(1, 1, 1))
@@ -200,10 +213,12 @@ local actions = box(header, UDim2.fromOffset(140, 32), UDim2.new(1, -148, 0, 10)
 list(actions, 4, true)
 local tabBar = scroller(main, UDim2.new(), UDim2.new(), true)
 list(tabBar, 4, true)
+tabBar.ZIndex = 4
 local searchBox = new("TextBox", { Visible = false, PlaceholderText = "Buscar función...", Text = "", ClearTextOnFocus = false,
-	BackgroundColor3 = C.Second, TextColor3 = C.Text, PlaceholderColor3 = C.Muted, TextSize = 12, Font = Enum.Font.GothamMedium, ZIndex = 3 }, main)
+	BackgroundColor3 = C.Second, TextColor3 = C.Text, PlaceholderColor3 = C.Muted, TextSize = 12, Font = Enum.Font.GothamMedium, ZIndex = 5 }, main)
 round(searchBox) line(searchBox, C.Accent)
 local body = box(main, UDim2.new(), UDim2.new())
+body.ZIndex = 4
 
 -- 9. NOTIFICATIONS
 local toasts = box(gui, UDim2.new(0, 240, 1, -20), UDim2.new(1, -250, 0, 10), nil, { ZIndex = 20 })
@@ -269,6 +284,7 @@ local function applyTheme(id)
 	backGradient.Color = ColorSequence.new(t.A, t.B)
 	setFrame(art, t, 0)
 	art.Image = asset(t.Image)
+	if art.Image == "" and t.Image:match("^https://") then notify("Imagen no cargó", imageError, "Error", 8) end
 	art.ImageTransparency = 1
 	shade.BackgroundTransparency = 1
 	tween(art, { ImageTransparency = 0 }, 0.35)
