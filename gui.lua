@@ -14,6 +14,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 local Config = {
 	Version = "v2.0",
 	File = "BrawlEmpire.json",
+	Logo = "https://i.imgur.com/Nd5iGsQ.png",
 	Links = { Discord = "", TikTok = "" }, -- pon tus enlaces
 }
 local function rgb(hex) return Color3.fromHex(hex) end
@@ -214,13 +215,23 @@ local header = box(main, UDim2.new(1, 0, 0, 52))
 header.ZIndex = 4
 local brand = box(header, UDim2.fromOffset(178, 52), nil, nil, { Active = true })
 local function logo(parent, pos)
-	local l = box(parent, UDim2.fromOffset(30, 30), pos, Color3.new(1, 1, 1))
-	round(l, 10) gradient(l, C.Accent, C.Pink, 45)
-	label(l, "BE", 13, UDim2.fromScale(1, 1), nil, nil, true).TextXAlignment = Enum.TextXAlignment.Center
+	local holder = box(parent, UDim2.fromOffset(38, 38), pos, Color3.new(1, 1, 1))
+	round(holder, 10)
+	local fill = gradient(holder, C.Accent, C.Pink, 45)
+	local text = label(holder, "BE", 14, UDim2.fromScale(1, 1), nil, nil, true)
+	text.TextXAlignment = Enum.TextXAlignment.Center
+	task.spawn(function() -- "BE" queda de respaldo si el logo no carga
+		local image = asset(Config.Logo)
+		if image == "" or not holder.Parent then return end
+		fill:Destroy()
+		text:Destroy()
+		holder.BackgroundTransparency = 1
+		round(new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = image, ScaleType = Enum.ScaleType.Fit }, holder), 10)
+	end)
 end
-logo(brand, UDim2.fromOffset(10, 11))
-label(brand, "BRAWL EMPIRE", 13, UDim2.fromOffset(130, 17), UDim2.fromOffset(48, 10), nil, true)
-label(brand, "PREMIUM INTERFACE " .. Config.Version, 8, UDim2.fromOffset(130, 14), UDim2.fromOffset(48, 28), C.Muted)
+logo(brand, UDim2.fromOffset(6, 7))
+label(brand, "BRAWL EMPIRE", 13, UDim2.fromOffset(126, 17), UDim2.fromOffset(50, 10), nil, true)
+label(brand, "PREMIUM INTERFACE " .. Config.Version, 8, UDim2.fromOffset(126, 14), UDim2.fromOffset(50, 28), C.Muted)
 local actions = box(header, UDim2.fromOffset(140, 32), UDim2.new(1, -148, 0, 10))
 list(actions, 4, true)
 local tabBar = scroller(main, UDim2.new(), UDim2.new(), true)
@@ -606,9 +617,9 @@ end
 local pill = box(gui, UDim2.fromOffset(270, 44), nil, C.Panel, { AnchorPoint = Vector2.new(0.5, 0.5), Visible = false, Active = true })
 round(pill, 22) line(pill, C.Accent)
 local grip = box(pill, UDim2.new(1, -78, 1, 0), nil, nil, { Active = true })
-logo(grip, UDim2.fromOffset(8, 7))
-label(grip, "BRAWL EMPIRE", 11, UDim2.fromOffset(130, 16), UDim2.fromOffset(46, 7), nil, true)
-local status = label(grip, "● Activa", 9, UDim2.fromOffset(140, 14), UDim2.fromOffset(46, 24), C.Green)
+logo(grip, UDim2.fromOffset(6, 3))
+label(grip, "BRAWL EMPIRE", 11, UDim2.fromOffset(130, 16), UDim2.fromOffset(50, 7), nil, true)
+local status = label(grip, "● Activa", 9, UDim2.fromOffset(136, 14), UDim2.fromOffset(50, 24), C.Green)
 draggable(grip, pill, function()
 	local s, c = gui.AbsoluteSize, pill.Position
 	Settings.PillX, Settings.PillY = c.X.Offset / s.X, c.Y.Offset / s.Y
