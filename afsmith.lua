@@ -1,8 +1,8 @@
 --[[
-    AFS Fase 0 - Diagnostico (SOLO LECTURA)
+    AFS Fase 0b - Datos de zonas, modulos y captura por accion (SOLO LECTURA)
     [OG] Anime Fighting Simulator (BlockZone)
-    A) Dump del juego  -> portapapeles por trozos + archivo
-    B) Captura de remotos (FireServer/InvokeServer) durante una ventana
+    A) Zonas de entrenamiento, diccionarios (require de modulos de datos) y GUI de quests
+    B) Captura de remotos agrupada por accion, con la respuesta del servidor
     No dispara ningun remoto ni modifica nada del juego.
     Sin filtro de PlaceId a proposito: sirve tambien en las "dimensiones".
 ]]
@@ -341,367 +341,275 @@ function H.visible(d)
 end
 
 -------------------------------------------------------------------
--- A) DUMP DEL JUEGO
+-- A) DATOS ESTATICOS DEL JUEGO (solo lectura)
 -------------------------------------------------------------------
 local D = {}
 
-local CLASES_REMOTOS = {
-    RemoteEvent = true, RemoteFunction = true, UnreliableRemoteEvent = true,
-    BindableEvent = true, BindableFunction = true,
-}
-
--- Palabras clave del Workspace (las pedidas + algunas extra)
-local CLAVES = {
-    "train", "area", "zone", "dummy", "gym", "boss", "npc", "quest", "kurama",
-    "spawn", "teleport", "dimension", "portal", "tree", "book", "chest", "pod",
-    "statue", "champion", "island", "grounds", "arena", "mission", "dojo",
-    "shrine", "fruit",
-}
-
-local function clave(nombreMinus)
-    for _, k in ipairs(CLAVES) do
-        if nombreMinus:find(k, 1, true) then return k end
+-- Busca una instancia por ruta "ReplicatedStorage.Carpeta.Modulo"
+function H.buscar(ruta)
+    local obj = game
+    for parte in ruta:gmatch("[^%.]+") do
+        obj = obj and obj:FindFirstChild(parte)
+        if not obj then return nil end
     end
-    return nil
+    return obj
 end
 
-function D.entorno(sec)
-    H.add(sec, "PlaceId = " .. tostring(game.PlaceId))
-    H.add(sec, "GameId = " .. tostring(game.GameId))
-    H.add(sec, "JobId = " .. tostring(game.JobId))
-    H.add(sec, "Servidor privado = " .. ((game.PrivateServerId ~= "") and "si" or "no"))
-    H.add(sec, "Jugador = " .. jugador.Name .. " (UserId " .. jugador.UserId .. ")")
-    H.add(sec, "Executor = " .. H.executor())
-    H.add(sec, "Fecha = " .. os.date("%Y-%m-%d %H:%M:%S"))
-    local h, r = H.personaje()
-    if h then
-        H.add(sec, "Personaje: vida " .. math.floor(h.Health) .. "/" .. math.floor(h.MaxHealth)
-            .. " pos=(" .. H.v3(r.Position) .. ")")
-    else
-        H.add(sec, "Personaje: no disponible")
-    end
-    H.add(sec, "-- Funciones del executor")
-    for _, f in ipairs(H.funciones()) do
-        H.add(sec, string.format("%-20s %s", f[1], f[2] and "SI" or "no"))
-    end
+-- require con tiempo maximo (un modulo que espera algo no nos cuelga)
+function H.requerir(mod)
+    local resultado, listo = nil, false
+    task.spawn(function()
+        local ok, r = pcall(require, mod)
+        resultado = { ok, r }
+        listo = true
+    end)
+    local t0 = os.clock()
+    while not listo and os.clock() - t0 < 8 do task.wait(0.1) end
+    if not listo then return false, "tiempo agotado (8 s)" end
+    return resultado[1], resultado[2]
 end
 
-function D.remotos(sec)
-    local raices = {
-        { "ReplicatedStorage", S.RS, 1500 },
-        { "Workspace", workspace, 300 },
-        { "Player", jugador, 300 },
-        { "StarterGui", S.StarterGui, 150 },
-        { "ReplicatedFirst", S.RepFirst, 100 },
-    }
-    for _, r in ipairs(raices) do
-        local ok, lista = pcall(function() return r[2]:GetDescendants() end)
-        if ok then
-            H.add(sec, "-- " .. r[1] .. " (" .. #lista .. " descendientes)")
-            local n, total = 0, 0
-            for idx, d in ipairs(lista) do
-                if idx % 3000 == 0 then task.wait() end
-                local okC, clase = pcall(function() return d.ClassName end)
-                if okC and CLASES_REMOTOS[clase] then
-                    total = total + 1
-                    if n < r[3] then
-                        n = n + 1
-                        H.add(sec, "[" .. clase .. "] " .. H.ruta(d))
-                    end
-                end
-            end
-            if total > n then
-                H.add(sec, "... " .. (total - n) .. " mas sin listar en " .. r[1])
-            end
-            H.add(sec, "Total en " .. r[1] .. ": " .. total)
-        end
+-- Volcado legible de tablas Lua (diccionarios del juego). Usa rawget.
+function H.volcar(sec, v, prof, sangria, visto, maxClaves)
+    maxClaves = maxClaves or 60
+    visto[v] = true
+    local nums, otros = {}, {}
+    for k in pairs(v) do
+        if type(k) == "number" then nums[#nums + 1] = k else otros[#otros + 1] = k end
     end
-end
-
-local MARCAS = {
-    knit = "Knit", bridgenet = "BridgeNet", bridgenet2 = "BridgeNet2",
-    net = "Net", red = "Red", comm = "Comm", warp = "Warp", bytenet = "ByteNet",
-    zap = "Zap", blink = "Blink", packages = "Packages (Wally)",
-    remotes = "carpeta Remotes", events = "carpeta Events", network = "Network",
-}
-local CLAVES_MODULO = {
-    "stat", "train", "quest", "boss", "zone", "area", "config", "data", "remote",
-    "npc", "enemy", "mob", "shop", "class", "power", "fruit", "stand", "dimension",
-    "level", "reward", "mission", "controller", "service",
-}
-
-function D.framework(sec)
-    local detectado = {}
-    H.add(sec, "-- Marcas de framework (por nombre)")
-    local n = 0
-    for _, raiz in ipairs({ S.RS, S.RepFirst }) do
-        for idx, d in ipairs(raiz:GetDescendants()) do
-            if idx % 3000 == 0 then task.wait() end
-            local nombre = d.Name:lower()
-            local marca = MARCAS[nombre] or (nombre:find("knit", 1, true) and "Knit") or nil
-            if marca then
-                detectado[marca] = true
-                n = n + 1
-                if n <= 80 then H.add(sec, marca .. ": " .. H.ruta(d) .. " (" .. d.ClassName .. ")") end
-            end
-            if d.ClassName == "Folder" and d.Name == "Services" then
-                H.add(sec, "Carpeta Services: " .. H.ruta(d))
-                for i, s in ipairs(d:GetChildren()) do
-                    if i > 80 then break end
-                    H.add(sec, "   servicio: " .. s.Name .. " (" .. s.ClassName .. ")")
-                end
-            end
-        end
-    end
-    local nombres = {}
-    for m in pairs(detectado) do nombres[#nombres + 1] = m end
-    table.sort(nombres)
-    H.add(sec, "Frameworks/indicios detectados: " .. (#nombres > 0 and table.concat(nombres, ", ") or "ninguno"))
-
-    H.add(sec, "-- ModuleScripts de ReplicatedStorage")
-    local total, rel = 0, 0
-    for idx, d in ipairs(S.RS:GetDescendants()) do
-        if idx % 3000 == 0 then task.wait() end
-        if d.ClassName == "ModuleScript" then
-            total = total + 1
-            local nm = d.Name:lower()
-            for _, k in ipairs(CLAVES_MODULO) do
-                if nm:find(k, 1, true) then
-                    rel = rel + 1
-                    if rel <= 250 then H.add(sec, "[" .. k .. "] " .. H.ruta(d)) end
-                    break
-                end
-            end
-        end
-    end
-    H.add(sec, "ModuleScripts totales: " .. total .. " | con nombre relevante: " .. rel)
-
-    H.add(sec, "-- Scripts del cliente (PlayerScripts)")
-    local ps = jugador:FindFirstChild("PlayerScripts")
-    if ps then
-        local c = 0
-        for _, d in ipairs(ps:GetDescendants()) do
-            if H.es(d, "LuaSourceContainer") then
-                c = c + 1
-                if c <= 120 then H.add(sec, "[" .. d.ClassName .. "] " .. H.ruta(d)) end
-            end
-        end
-        H.add(sec, "Scripts en PlayerScripts: " .. c)
-    else
-        H.add(sec, "(sin PlayerScripts)")
-    end
-end
-
-function D.arbol(sec, inst, prof, sangria)
-    local hijos = inst:GetChildren()
-    for i, h in ipairs(hijos) do
-        if i > 60 then
-            H.add(sec, sangria .. "... +" .. (#hijos - 60) .. " mas")
-            return
-        end
-        local extra = ""
-        if prof <= 1 then
-            local nh = #h:GetChildren()
-            if nh > 0 then extra = " [" .. nh .. " hijos]" end
-        end
-        if not H.add(sec, sangria .. h.Name .. " (" .. h.ClassName .. ")" .. extra) then return end
-        if prof > 1 then D.arbol(sec, h, prof - 1, sangria .. "  ") end
-    end
-end
-
-local PATRONES_DATOS = { "data", "stat", "player", "profile", "info", "user", "config", "setting" }
-
-function D.jugador(sec)
-    H.add(sec, "-- leaderstats")
-    local ls = jugador:FindFirstChild("leaderstats")
-    if ls then H.valores(sec, ls, 1, "  ") else H.add(sec, "  (no hay leaderstats)") end
-
-    H.add(sec, "-- Atributos y Values colgando del Player")
-    H.valores(sec, jugador, 3, "  ")
-
-    H.add(sec, "-- Personaje")
-    local c = jugador.Character
-    if c then
-        H.valores(sec, c, 1, "  ")
-        local h = c:FindFirstChildOfClass("Humanoid")
-        if h then
-            H.add(sec, "  Humanoid: vida " .. math.floor(h.Health) .. "/" .. math.floor(h.MaxHealth)
-                .. " vel=" .. h.WalkSpeed .. " salto="
-                .. (h.UseJumpPower and h.JumpPower or h.JumpHeight))
-        end
-    else
-        H.add(sec, "  (sin personaje)")
-    end
-
-    H.add(sec, "-- Carpetas de datos en ReplicatedStorage")
-    local n = 0
-    for idx, d in ipairs(S.RS:GetDescendants()) do
-        if idx % 3000 == 0 then task.wait() end
-        if d.ClassName == "Folder" or d.ClassName == "Configuration" then
-            local nm = d.Name:lower()
-            local coincide = d.Name == jugador.Name or d.Name == tostring(jugador.UserId)
-            if not coincide then
-                for _, p in ipairs(PATRONES_DATOS) do
-                    if nm:find(p, 1, true) then coincide = true break end
-                end
-            end
-            if coincide and n < 14 then
-                n = n + 1
-                H.add(sec, "[" .. H.ruta(d) .. "]")
-                H.valores(sec, d, 2, "  ")
-            end
-        end
-    end
-end
-
--- Una sola pasada por Workspace llena 4 secciones
-function D.workspace(sN, sC, sP, sM)
-    local hijos = workspace:GetChildren()
-    H.add(sN, "Hijos de Workspace: " .. #hijos)
-    for i, h in ipairs(hijos) do
-        if i > 200 then
-            H.add(sN, "... +" .. (#hijos - 200) .. " mas")
+    table.sort(nums)
+    table.sort(otros, function(a, b) return tostring(a) < tostring(b) end)
+    local claves = {}
+    for _, k in ipairs(nums) do claves[#claves + 1] = k end
+    for _, k in ipairs(otros) do claves[#claves + 1] = k end
+    for i, k in ipairs(claves) do
+        if #sec.lineas >= sec.max then
+            sec.truncado = true
             break
         end
-        local extra = ""
-        if H.es(h, "Model") or H.es(h, "BasePart") then extra = "  " .. H.posTexto(h) end
-        H.add(sN, h.Name .. " (" .. h.ClassName .. ") hijos=" .. #h:GetChildren() .. extra)
-    end
-    pcall(function()
-        local tags = S.Collection:GetAllTags()
-        H.add(sN, "-- Tags de CollectionService: " .. #tags)
-        for i, tag in ipairs(tags) do
-            if i > 80 then break end
-            H.add(sN, tag .. " x" .. #S.Collection:GetTagged(tag))
+        if i > maxClaves then
+            H.add(sec, sangria .. "... +" .. (#claves - maxClaves) .. " claves mas")
+            break
         end
-    end)
-
-    local _, raiz = H.personaje()
-    local miPos = raiz and raiz.Position
-    local lista = workspace:GetDescendants()
-    H.add(sN, "Descendientes de Workspace: " .. #lista)
-
-    local porNombre, repetidos = {}, {}
-    local nProm, nClick = 0, 0
-    local mobs, mobsRep = {}, {}
-
-    local function paso(d)
-        local clase = d.ClassName
-        if clase == "ProximityPrompt" then
-            nProm = nProm + 1
-            if nProm <= 300 then
-                local padre = d.Parent
-                H.add(sP, "[PP] Accion=\"" .. H.corto(d.ActionText, 40) .. "\" Objeto=\""
-                    .. H.corto(d.ObjectText, 40) .. "\" hold=" .. tostring(d.HoldDuration)
-                    .. " dist=" .. tostring(d.MaxActivationDistance)
-                    .. " activo=" .. tostring(d.Enabled)
-                    .. " | " .. H.ruta(padre) .. " | " .. H.posTexto(padre, miPos))
+        local val = rawget(v, k)
+        local t = typeof(val)
+        local nombre = tostring(k)
+        if t == "table" then
+            if visto[val] then
+                H.add(sec, sangria .. nombre .. " = <ciclo>")
+            elseif prof <= 0 then
+                local n = 0
+                for _ in pairs(val) do n = n + 1 end
+                H.add(sec, sangria .. nombre .. " = {" .. n .. " claves}")
+            else
+                H.add(sec, sangria .. nombre .. ":")
+                H.volcar(sec, val, prof - 1, sangria .. "  ", visto, maxClaves)
             end
-        elseif clase == "ClickDetector" then
-            nClick = nClick + 1
-            if nClick <= 200 then
-                local padre = d.Parent
-                H.add(sP, "[CD] dist=" .. tostring(d.MaxActivationDistance)
-                    .. " | " .. H.ruta(padre) .. " | " .. H.posTexto(padre, miPos))
-            end
-        elseif clase == "Humanoid" then
-            local m = d.Parent
-            if m and not S.Players:GetPlayerFromCharacter(m) then
-                local c = (mobs[m.Name] or 0) + 1
-                mobs[m.Name] = c
-                if c <= 8 then
-                    H.add(sM, m.Name .. " | vida " .. math.floor(d.Health) .. "/" .. math.floor(d.MaxHealth)
-                        .. " | vel " .. tostring(d.WalkSpeed) .. " | " .. H.ruta(m)
-                        .. " | " .. H.posTexto(m, miPos) .. " | " .. H.etiquetas(m, false))
-                elseif c == 9 then
-                    mobsRep[#mobsRep + 1] = m.Name
+        elseif t == "function" then
+            H.add(sec, sangria .. nombre .. " = function")
+        else
+            H.add(sec, sangria .. nombre .. " = " .. H.valor(val))
+        end
+    end
+    visto[v] = nil
+end
+
+-- 1) TrainingZones: TODAS las zonas con todos sus atributos + resumen por stat
+function D.zonas(sec)
+    local carpeta = S.RS:FindFirstChild("TrainingZones")
+    if not carpeta then
+        H.add(sec, "(no existe ReplicatedStorage.TrainingZones)")
+        return
+    end
+    local zonas = {}
+    for _, z in ipairs(carpeta:GetChildren()) do
+        local attrs = z:GetAttributes()
+        local claves = {}
+        for k in pairs(attrs) do claves[#claves + 1] = k end
+        table.sort(claves)
+        local partes = {}
+        for _, k in ipairs(claves) do partes[#partes + 1] = k .. "=" .. H.valor(attrs[k]) end
+        local hijos = {}
+        for _, h in ipairs(z:GetChildren()) do
+            hijos[#hijos + 1] = h.Name .. "(" .. h.ClassName
+                .. (H.es(h, "ValueBase") and ("=" .. H.valor(h.Value)) or "") .. ")"
+        end
+        H.add(sec, "[" .. z.ClassName .. "] " .. z.Name .. " | " .. table.concat(partes, " ")
+            .. (#hijos > 0 and (" | hijos: " .. table.concat(hijos, ", ")) or ""))
+        zonas[#zonas + 1] = { nombre = z.Name, attrs = attrs }
+    end
+
+    H.add(sec, "-- RESUMEN por Stat (ordenado por Requires)")
+    local porStat = {}
+    for _, z in ipairs(zonas) do
+        local st = tostring(z.attrs.Stat or "?")
+        porStat[st] = porStat[st] or {}
+        table.insert(porStat[st], z)
+    end
+    local stats = {}
+    for st in pairs(porStat) do stats[#stats + 1] = st end
+    table.sort(stats)
+    for _, st in ipairs(stats) do
+        local lista = porStat[st]
+        table.sort(lista, function(a, b)
+            return (tonumber(a.attrs.Requires) or 0) < (tonumber(b.attrs.Requires) or 0)
+        end)
+        H.add(sec, st .. ":")
+        for _, z in ipairs(lista) do
+            local p = z.attrs.Position
+            H.add(sec, "   req=" .. tostring(z.attrs.Requires) .. " x" .. tostring(z.attrs.Multiply)
+                .. " " .. z.nombre .. (p and (" @" .. H.valor(p)) or ""))
+        end
+    end
+
+    -- Objetos de Workspace con el mismo nombre que cada zona
+    H.add(sec, "-- Objetos de Workspace con el mismo nombre que la zona (hasta 3 por zona)")
+    local buscar = {}
+    for _, z in ipairs(zonas) do buscar[z.nombre:lower()] = {} end
+    local function nombreMinus(d) return d.Name:lower() end
+    for idx, d in ipairs(workspace:GetDescendants()) do
+        if idx % 2000 == 0 then task.wait() end
+        local ok, nm = pcall(nombreMinus, d)
+        if ok and buscar[nm] and #buscar[nm] < 3
+            and (H.es(d, "PVInstance") or d.ClassName == "Folder") then
+            table.insert(buscar[nm], d)
+        end
+    end
+    local impresos = {}
+    for _, z in ipairs(zonas) do
+        local k = z.nombre:lower()
+        if not impresos[k] then
+            impresos[k] = true
+            local objs = buscar[k]
+            if #objs == 0 then
+                H.add(sec, z.nombre .. " -> (sin coincidencia por nombre)")
+            else
+                for _, o in ipairs(objs) do
+                    H.add(sec, z.nombre .. " -> " .. H.ruta(o) .. " | " .. H.posTexto(o)
+                        .. " | " .. H.etiquetas(o, false))
                 end
             end
-        elseif H.es(d, "PVInstance") or clase == "Folder" or clase == "Configuration" then
-            local k = clave(d.Name:lower())
-            if k then
-                local c = (porNombre[d.Name] or 0) + 1
-                porNombre[d.Name] = c
-                if c <= 6 then
-                    H.add(sC, "[" .. clase .. "][" .. k .. "] " .. H.ruta(d) .. " | " .. H.posTexto(d, miPos)
-                        .. " | " .. H.etiquetas(d, true))
-                elseif c == 7 then
-                    repetidos[#repetidos + 1] = d.Name
-                end
-            end
-        end
-    end
-
-    for idx, d in ipairs(lista) do
-        if idx % 1500 == 0 then task.wait() end
-        pcall(paso, d)
-    end
-
-    if #repetidos > 0 then
-        H.add(sC, "-- Nombres repetidos (solo se listan los 6 primeros de cada uno)")
-        for _, nombre in ipairs(repetidos) do
-            H.add(sC, "\"" .. nombre .. "\" x" .. porNombre[nombre])
-        end
-    end
-    H.add(sP, "ProximityPrompts: " .. nProm .. " | ClickDetectors: " .. nClick)
-    if #mobsRep > 0 then
-        H.add(sM, "-- Nombres repetidos (solo se listan los 8 primeros de cada uno)")
-        for _, nombre in ipairs(mobsRep) do
-            H.add(sM, "\"" .. nombre .. "\" x" .. mobs[nombre])
         end
     end
 end
 
-local CLAVES_GUI = {
-    "stat", "quest", "mission", "power", "level", "train", "boss", "zone", "area",
-    "hud", "main", "menu", "data", "class", "dimension",
+-- 2) Modulos de DATOS del juego (diccionarios/configs) leidos con require.
+-- Solo modulos de datos y los 3 modulos de cliente que el juego ya cargo.
+local MODULOS = {
+    { "ReplicatedStorage.Dictionaries.Stats", 4, 250 },
+    { "ReplicatedStorage.Dictionaries.Quests", 4, 900 },
+    { "ReplicatedStorage.Dictionaries.NPCs", 3, 400 },
+    { "ReplicatedStorage.Dictionaries.TalkTo", 3, 300 },
+    { "ReplicatedStorage.Dictionaries.Classes", 3, 250 },
+    { "ReplicatedStorage.RSPackage.Modules.StatsData", 3, 200 },
+    { "ReplicatedStorage.RSPackage.Modules.QuestModule", 2, 150 },
+    { "ReplicatedStorage.RSPackage.Modules.NPCData", 2, 200 },
+    { "ReplicatedStorage.RSPackage.Modules.ClassModule", 2, 150 },
+    { "ReplicatedStorage.RSPackage.Modules.InZone", 1, 60 },
+    { "ReplicatedStorage.Utilities.Zones", 1, 60 },
+    { "ReplicatedStorage.Configs.Places", 3, 120 },
+    { "ReplicatedStorage.Configs.Calculations", 2, 120 },
+    { "ReplicatedStorage.Constants.Attributes", 2, 120 },
+    { "ReplicatedStorage.Constants.Tags", 2, 80 },
+    { "ReplicatedStorage.Client.Game.Interface.PlayerDataClient", 2, 150 },
+    { "ReplicatedStorage.Client.Game.Interface.QuestClient", 1, 60 },
+    { "ReplicatedStorage.Client.Game.Interface.StatModuleClient", 1, 60 },
 }
 
-function D.gui(sec)
-    local guis = {}
-    for _, g in ipairs(pantallas:GetChildren()) do
-        if g.Name ~= "AFS_Diag" and H.es(g, "LayerCollector") then guis[#guis + 1] = g end
-    end
-    H.add(sec, "ScreenGuis en PlayerGui: " .. #guis)
-    local prioritarias, resto = {}, {}
-    for _, g in ipairs(guis) do
-        local nm = g.Name:lower()
-        local esClave = false
-        for _, k in ipairs(CLAVES_GUI) do
-            if nm:find(k, 1, true) then esClave = true break end
-        end
-        H.add(sec, g.Name .. " | " .. g.ClassName .. " | activa=" .. tostring(g.Enabled)
-            .. " | descendientes=" .. #g:GetDescendants())
-        table.insert(esClave and prioritarias or resto, g)
-    end
-    local prefijo = H.ruta(pantallas) .. "."
-    -- primero las de nombre clave, luego el resto
-    local orden = {}
-    for _, g in ipairs(prioritarias) do orden[#orden + 1] = g end
-    for _, g in ipairs(resto) do orden[#orden + 1] = g end
-    H.add(sec, "-- Textos por pantalla (se marca [oculto] si no se ve)")
-    for _, g in ipairs(orden) do
-        H.add(sec, "## " .. g.Name .. (g.Enabled and "" or " [pantalla desactivada]"))
-        local n = 0
-        for _, d in ipairs(g:GetDescendants()) do
-            local c = d.ClassName
-            if c == "TextLabel" or c == "TextButton" or c == "TextBox" then
-                local t = d.Text
-                if t ~= "" then
-                    n = n + 1
-                    if n > 80 then
-                        H.add(sec, "   ... mas textos sin listar")
-                        break
-                    end
-                    local r = H.ruta(d)
-                    if r:sub(1, #prefijo) == prefijo then r = r:sub(#prefijo + 1) end
-                    H.add(sec, "   " .. (H.visible(d) and "" or "[oculto] ") .. r .. " = \"" .. H.corto(t, 80) .. "\"")
-                end
+function D.modulos(lista)
+    for _, m in ipairs(MODULOS) do
+        local sec = H.seccion("MODULO " .. m[1]:gsub("^ReplicatedStorage%.", "RS."), m[3])
+        lista[#lista + 1] = sec
+        local obj = H.buscar(m[1])
+        if not obj then
+            H.add(sec, "(no encontrado)")
+        elseif not H.es(obj, "ModuleScript") then
+            H.add(sec, "(no es ModuleScript: " .. obj.ClassName .. ")")
+        else
+            local ok, res = H.requerir(obj)
+            if not ok then
+                H.add(sec, "ERROR al requerir: " .. H.corto(res, 200))
+            elseif type(res) == "table" then
+                H.volcar(sec, res, m[2], "", {}, 60)
+            else
+                H.add(sec, "devuelve " .. typeof(res) .. ": " .. H.valor(res))
             end
         end
         task.wait()
     end
 end
+
+-- 3) Texto y estado de la GUI de quests y stats (hazlo con una quest activa)
+local PANTALLAS_QUEST = {
+    "QuestTracker",
+    "Main.Category.Frames.Quests",
+    "Main.Category.Frames.Stats.Container.PlayerDetails",
+}
+
+function D.guiQuests(sec)
+    for _, ruta in ipairs(PANTALLAS_QUEST) do
+        local obj = pantallas
+        for parte in ruta:gmatch("[^%.]+") do
+            obj = obj and obj:FindFirstChild(parte)
+        end
+        if not obj then
+            H.add(sec, "## " .. ruta .. " (no existe)")
+        else
+            H.add(sec, "## " .. ruta .. " (" .. obj.ClassName .. ") visible=" .. tostring(H.visible(obj)))
+            local prefijo = H.ruta(obj) .. "."
+            local n = 0
+            for _, d in ipairs(obj:GetDescendants()) do
+                n = n + 1
+                if n > 160 then
+                    H.add(sec, "   ... mas descendientes sin listar")
+                    break
+                end
+                local r = H.ruta(d)
+                if r:sub(1, #prefijo) == prefijo then r = r:sub(#prefijo + 1) end
+                local texto = ""
+                local c = d.ClassName
+                if c == "TextLabel" or c == "TextButton" or c == "TextBox" then
+                    texto = " = \"" .. H.corto(d.Text, 80) .. "\""
+                end
+                H.add(sec, "   " .. (H.visible(d) and "" or "[oculto] ") .. r .. " (" .. c .. ")" .. texto)
+            end
+        end
+    end
+end
+
+-- 4) Opcional y lento: busca en memoria tablas con claves Strength y Durability
+local function pareceStats(t)
+    return rawget(t, "Strength") ~= nil and rawget(t, "Durability") ~= nil
+end
+
+function D.gcStats(sec)
+    if not getgc then
+        H.add(sec, "(este executor no tiene getgc)")
+        return
+    end
+    local ok, lista = pcall(getgc, true)
+    if not ok then
+        H.add(sec, "getgc fallo: " .. tostring(lista))
+        return
+    end
+    H.add(sec, "Objetos en getgc: " .. #lista)
+    local halladas = 0
+    for idx, t in ipairs(lista) do
+        if idx % 20000 == 0 then task.wait() end
+        if type(t) == "table" then
+            local okT, es = pcall(pareceStats, t)
+            if okT and es then
+                halladas = halladas + 1
+                if halladas <= 6 then
+                    H.add(sec, "-- tabla #" .. halladas)
+                    H.volcar(sec, t, 3, "  ", {}, 40)
+                end
+            end
+        end
+    end
+    H.add(sec, "Tablas con Strength y Durability: " .. halladas)
+end
+
 
 -------------------------------------------------------------------
 -- INTERFAZ (ventana arrastrable con pestanas y burbuja)
@@ -806,7 +714,7 @@ end
 local barra = crear("TextLabel", ventana, {
     Size = UDim2.new(1, -40, 0, 34), Position = UDim2.fromOffset(12, 0),
     BackgroundTransparency = 1, TextColor3 = TEXTO, TextSize = 15,
-    Font = Enum.Font.GothamBold, Text = "AFS Fase 0",
+    Font = Enum.Font.GothamBold, Text = "AFS Fase 0b",
     TextXAlignment = Enum.TextXAlignment.Left, Active = true,
 })
 local cerrarVista = crear("TextButton", ventana, {
@@ -955,34 +863,31 @@ function U.cerrarTrozos(etiqueta, trozos, archivo)
 end
 
 -------------------------------------------------------------------
--- A) GENERAR EL DUMP
+-- A) GENERAR DATOS
 -------------------------------------------------------------------
-local function generarDump()
+CONFIG.duraciones = { 45, 90, 120 }
+CONFIG.duracion = 90
+E.usarGC = false
+E.estadoDump = "Listo. Con una quest activa (tracker visible), pulsa 'Generar datos'."
+
+local function generarDatos()
     if E.generando then return end
     E.generando = true
     task.spawn(function()
         local ok, err = pcall(function()
             local t0 = os.clock()
-            local sEnt = H.seccion("ENTORNO", 80)
-            local sRem = H.seccion("REMOTOS Y BINDABLES", 2600)
-            local sFw = H.seccion("FRAMEWORK Y MODULOS", 700)
-            local sRS = H.seccion("ARBOL ReplicatedStorage (prof. 4)", 800)
-            local sJug = H.seccion("DATOS DEL JUGADOR", 500)
-            local sW1 = H.seccion("WORKSPACE PRIMER NIVEL Y TAGS", 250)
-            local sW2 = H.seccion("WORKSPACE OBJETOS CLAVE", 650)
-            local sW3 = H.seccion("PROMPTS Y CLICKDETECTORS", 550)
-            local sW4 = H.seccion("MOBS BOSSES NPC (Humanoid)", 450)
-            local sGui = H.seccion("PLAYERGUI", 900)
-            local secs = { sEnt, sRem, sFw, sRS, sJug, sW1, sW2, sW3, sW4, sGui }
+            local sZon = H.seccion("ZONAS DE ENTRENAMIENTO", 400)
+            local sGui = H.seccion("GUI QUESTS Y STATS", 400)
+            local sGc = H.seccion("TABLAS DE STATS EN MEMORIA (getgc)", 400)
+            local modSecs = {}
             local pasos = {
-                { "Entorno", function() D.entorno(sEnt) end, sEnt },
-                { "Remotos", function() D.remotos(sRem) end, sRem },
-                { "Framework y modulos", function() D.framework(sFw) end, sFw },
-                { "Arbol de ReplicatedStorage", function() D.arbol(sRS, S.RS, 4, "") end, sRS },
-                { "Datos del jugador", function() D.jugador(sJug) end, sJug },
-                { "Workspace (tarda)", function() D.workspace(sW1, sW2, sW3, sW4) end, sW1 },
-                { "PlayerGui", function() D.gui(sGui) end, sGui },
+                { "Zonas de entrenamiento", function() D.zonas(sZon) end, sZon },
+                { "Diccionarios y modulos", function() D.modulos(modSecs) end, sZon },
+                { "GUI de quests y stats", function() D.guiQuests(sGui) end, sGui },
             }
+            if E.usarGC then
+                pasos[#pasos + 1] = { "Buscando en getgc (lento)", function() D.gcStats(sGc) end, sGc }
+            end
             for i, p in ipairs(pasos) do
                 if not corriendo then return end
                 E.estadoDump = "Generando " .. i .. "/" .. #pasos .. ": " .. p[1]
@@ -991,6 +896,11 @@ local function generarDump()
                 local okP, errP = pcall(p[2])
                 if not okP then H.add(p[3], "ERROR en esta seccion: " .. tostring(errP)) end
             end
+
+            local secs = { sZon }
+            for _, s in ipairs(modSecs) do secs[#secs + 1] = s end
+            secs[#secs + 1] = sGui
+            if E.usarGC then secs[#secs + 1] = sGc end
 
             local trozos = {}
             for _, sec in ipairs(secs) do
@@ -1003,8 +913,8 @@ local function generarDump()
                     trozos[#trozos + 1] = t
                 end
             end
-            E.archivoDump = U.cerrarTrozos("dump", trozos, "afs_dump_" .. PID .. ".txt")
-            U.listaTrozos("Dump", trozos)
+            E.archivoDump = U.cerrarTrozos("datos", trozos, "afs_datos_" .. PID .. ".txt")
+            U.listaTrozos("Datos", trozos)
             E.estadoDump = string.format("Listo: %d trozos en %.0f s.", #trozos, os.clock() - t0)
                 .. (E.archivoDump and (" Archivo: " .. E.archivoDump) or " Sin writefile.")
         end)
@@ -1015,17 +925,55 @@ local function generarDump()
 end
 
 -------------------------------------------------------------------
--- B) CAPTURA DE REMOTOS (hook de __namecall, solo FireServer/InvokeServer)
+-- B) CAPTURA DE REMOTOS v2
+-- Agrupa por remoto Y por "accion" (primer argumento string), porque el
+-- juego multiplexa muchas acciones en pocos remotos. Guarda tambien lo que
+-- devuelve el servidor en los InvokeServer.
 -------------------------------------------------------------------
 local C = {
     activo = false, parar = false, cola = {}, conteo = {}, total = 0,
-    datos = {}, orden = {}, inicio = 0, duracionReal = 0,
+    datos = {}, orden = {}, inicio = 0, duracionReal = 0, marcas = {},
 }
-entorno.AFS_Captura = C
+entorno.AFS_Cap0b = C
 
--- El hook se instala una sola vez; fuera de la ventana solo comprueba un flag
+-- Lo llama el hook por cada FireServer/InvokeServer. Sin llamadas con ":"
+-- sobre Instances (evita recursion dentro de __namecall).
+function C.registrar(self, metodo, ...)
+    if checkcaller and checkcaller() then return nil end
+    local clase = self.ClassName
+    if clase ~= "RemoteEvent" and clase ~= "RemoteFunction"
+        and clase ~= "UnreliableRemoteEvent" then
+        return nil
+    end
+    local a1 = (...)
+    local clave
+    if type(a1) == "string" then clave = a1:sub(1, 40) else clave = "<" .. typeof(a1) .. ">" end
+
+    local porRem = C.conteo[self]
+    if not porRem then
+        porRem = { total = 0, acc = {} }
+        C.conteo[self] = porRem
+    end
+    porRem.total = porRem.total + 1
+    C.total = C.total + 1
+    local n = (porRem.acc[clave] or 0) + 1
+    porRem.acc[clave] = n
+    if n > CONFIG.topeLlamadas then return nil end
+
+    local script = nil
+    if getcallingscript then
+        local okS, s = pcall(getcallingscript)
+        if okS then script = s end
+    end
+    local item = { self, metodo, table.pack(...), script, os.clock(), clave }
+    local q = C.cola
+    q[#q + 1] = item
+    return item
+end
+
+-- El hook se instala una sola vez; fuera de la ventana solo mira un flag
 local function instalarHook()
-    if entorno.AFS_HookInstalado then return true end
+    if entorno.AFS_Hook0b then return true end
     if not (hookmetamethod and getnamecallmethod) then
         return false, "hookmetamethod/getnamecallmethod NO existen en este executor"
     end
@@ -1033,67 +981,74 @@ local function instalarHook()
     local ok, err = pcall(function()
         local viejo
         viejo = hookmetamethod(game, "__namecall", envolver(function(self, ...)
-            local cap = entorno.AFS_Captura
+            local cap = entorno.AFS_Cap0b
             if cap and cap.activo then
                 local metodo = getnamecallmethod()
                 if metodo == "FireServer" or metodo == "InvokeServer" then
-                    pcall(function(...)
-                        if checkcaller and checkcaller() then return end
-                        local clase = self.ClassName
-                        if clase ~= "RemoteEvent" and clase ~= "RemoteFunction"
-                            and clase ~= "UnreliableRemoteEvent" then
-                            return
-                        end
-                        local n = (cap.conteo[self] or 0) + 1
-                        cap.conteo[self] = n
-                        cap.total = cap.total + 1
-                        if n <= CONFIG.topeLlamadas then
-                            local script = nil
-                            if getcallingscript then
-                                local okS, s = pcall(getcallingscript)
-                                if okS then script = s end
-                            end
-                            local q = cap.cola
-                            q[#q + 1] = { self, metodo, table.pack(...), script, os.clock() }
-                        end
-                    end, ...)
+                    local okR, item = pcall(cap.registrar, self, metodo, ...)
+                    if okR and item and metodo == "InvokeServer" then
+                        local res = table.pack(viejo(self, ...))
+                        item.res = res
+                        return table.unpack(res, 1, res.n)
+                    end
                 end
             end
             return viejo(self, ...)
         end))
     end)
     if not ok then return false, "No se pudo instalar el hook: " .. tostring(err) end
-    entorno.AFS_HookInstalado = true
+    entorno.AFS_Hook0b = true
     return true
 end
 
--- Convierte lo encolado por el hook en muestras (fuera del hook, sin prisa)
+local function guardarMuestra(it)
+    local rem, metodo, args, script, t, clave = it[1], it[2], it[3], it[4], it[5], it[6]
+    local d = C.datos[rem]
+    if not d then
+        d = { ruta = H.ruta(rem), clase = rem.ClassName, metodo = metodo, acc = {}, orden = {} }
+        C.datos[rem] = d
+        C.orden[#C.orden + 1] = rem
+    end
+    local a = d.acc[clave]
+    if not a then
+        a = {
+            primera = t - C.inicio, muestras = {}, firmas = {},
+            script = script and H.ruta(script) or nil,
+        }
+        d.acc[clave] = a
+        d.orden[#d.orden + 1] = clave
+    end
+    if #a.muestras < CONFIG.muestras then
+        local texto = H.argumentos(args)
+        if metodo == "InvokeServer" then
+            if it.res then
+                texto = texto .. "\nret: " .. (H.argumentos(it.res):gsub("\n", " | "))
+            else
+                texto = texto .. "\nret: (sin respuesta)"
+            end
+        end
+        if not a.firmas[texto] then
+            a.firmas[texto] = true
+            a.muestras[#a.muestras + 1] = { t = t - C.inicio, texto = texto }
+        end
+    end
+end
+
+-- Convierte lo encolado por el hook en muestras. Un InvokeServer espera
+-- hasta 4 s a que llegue su respuesta antes de guardarse.
 local function procesarCola()
     local lote = C.cola
     if #lote == 0 then return end
     C.cola = {}
+    local pendientes = {}
     for _, it in ipairs(lote) do
-        pcall(function()
-            local rem, metodo, args, script, t = it[1], it[2], it[3], it[4], it[5]
-            local d = C.datos[rem]
-            if not d then
-                d = {
-                    ruta = H.ruta(rem), clase = rem.ClassName, metodo = metodo,
-                    primera = t - C.inicio, muestras = {}, firmas = {},
-                    script = script and H.ruta(script) or nil,
-                }
-                C.datos[rem] = d
-                C.orden[#C.orden + 1] = rem
-            end
-            if #d.muestras < CONFIG.muestras then
-                local texto = H.argumentos(args)
-                if not d.firmas[texto] then
-                    d.firmas[texto] = true
-                    d.muestras[#d.muestras + 1] = { t = t - C.inicio, texto = texto }
-                end
-            end
-        end)
+        if it[2] == "InvokeServer" and not it.res and os.clock() - it[5] < 4 then
+            pendientes[#pendientes + 1] = it
+        else
+            pcall(guardarMuestra, it)
+        end
     end
+    for _, it in ipairs(pendientes) do C.cola[#C.cola + 1] = it end
 end
 
 local function construirReporte()
@@ -1101,21 +1056,30 @@ local function construirReporte()
     L[#L + 1] = string.format("PlaceId=%s GameId=%s ventana=%.0fs remotos=%d llamadas=%d",
         PID, tostring(game.GameId), C.duracionReal, #C.orden, C.total)
     L[#L + 1] = "Nota: las llamadas escritas con punto (remote.FireServer(remote, ...)) no pasan por __namecall y no se capturan."
-    if #C.orden == 0 then
-        L[#L + 1] = "(no se capturo ninguna llamada)"
+    if #C.marcas > 0 then
+        L[#L + 1] = "-- MARCAS (boton Marca)"
+        for i, m in ipairs(C.marcas) do
+            L[#L + 1] = string.format("Marca %d en +%.1fs", i, m)
+        end
     end
+    if #C.orden == 0 then L[#L + 1] = "(no se capturo ninguna llamada)" end
     for i, rem in ipairs(C.orden) do
         local d = C.datos[rem]
-        local n = C.conteo[rem] or 0
-        local tasa = n / math.max(1, C.duracionReal)
-        L[#L + 1] = string.format("#%d [%s] %s | %s | llamadas=%d | primera=+%.1fs%s",
-            i, d.clase, d.ruta, d.metodo, n, d.primera,
-            tasa > 4 and " | ALTA FRECUENCIA (probable spam/ping)" or "")
-        if d.script then L[#L + 1] = "   script: " .. d.script end
-        for j, m in ipairs(d.muestras) do
-            L[#L + 1] = string.format("   muestra %d (+%.1fs):", j, m.t)
-            for linea in m.texto:gmatch("[^\n]+") do
-                L[#L + 1] = "     " .. linea
+        local c = C.conteo[rem]
+        L[#L + 1] = string.format("#%d [%s] %s | %s | total=%d", i, d.clase, d.ruta, d.metodo,
+            c and c.total or 0)
+        for _, clave in ipairs(d.orden) do
+            local a = d.acc[clave]
+            local n = c and c.acc[clave] or 0
+            local tasa = n / math.max(1, C.duracionReal)
+            L[#L + 1] = string.format("  accion \"%s\" x%d | primera=+%.1fs%s", clave, n, a.primera,
+                tasa > 4 and " | ALTA FRECUENCIA" or "")
+            if a.script then L[#L + 1] = "     script: " .. a.script end
+            for j, m in ipairs(a.muestras) do
+                L[#L + 1] = string.format("     muestra %d (+%.1fs):", j, m.t)
+                for linea in m.texto:gmatch("[^\n]+") do
+                    L[#L + 1] = "        " .. linea
+                end
             end
         end
     end
@@ -1129,12 +1093,10 @@ local function iniciarCaptura()
     end
     local ok, motivo = instalarHook()
     if not ok then
-        E.hookMsg = motivo
         E.estadoCap = "ERROR: " .. motivo
         return
     end
-    E.hookMsg = nil
-    C.cola, C.conteo, C.datos, C.orden, C.total = {}, {}, {}, {}, 0
+    C.cola, C.conteo, C.datos, C.orden, C.total, C.marcas = {}, {}, {}, {}, 0, {}
     C.parar = false
     C.inicio = os.clock()
     C.activo = true
@@ -1142,14 +1104,16 @@ local function iniciarCaptura()
         local dur = CONFIG.duracion
         while corriendo and not C.parar and os.clock() - C.inicio < dur do
             procesarCola()
-            E.estadoCap = string.format("CAPTURANDO %d/%d s | %d remotos | %d llamadas\nJuega ahora: entrena, acepta quest, entra a una zona, golpea un boss.",
-                os.clock() - C.inicio, dur, #C.orden, C.total)
+            E.estadoCap = string.format("CAPTURANDO %d/%d s | %d remotos | %d llamadas | %d marcas\nUsa el boton Marca justo al hacer cada cosa y anota que hiciste en cada marca.",
+                os.clock() - C.inicio, dur, #C.orden, C.total, #C.marcas)
             pintar()
             task.wait(0.5)
         end
         C.activo = false
         C.duracionReal = os.clock() - C.inicio
-        task.wait(0.6)
+        E.estadoCap = "Esperando respuestas pendientes..."
+        pintar()
+        task.wait(4.3)
         procesarCola()
         local okR, errR = pcall(function()
             local trozos = H.trocear("CAPTURA DE REMOTOS", construirReporte())
@@ -1164,7 +1128,7 @@ local function iniciarCaptura()
     end)
 end
 
--- Anti-AFK (por si el dump o la captura se dejan corriendo)
+-- Anti-AFK
 table.insert(conexiones, jugador.Idled:Connect(function()
     if not E.antiAFK then return end
     pcall(function()
@@ -1181,42 +1145,33 @@ local function textoInfo()
         "Executor: " .. H.executor(),
         "PlaceId " .. PID .. " | GameId " .. tostring(game.GameId),
         "Servidor privado: " .. ((game.PrivateServerId ~= "") and "si" or "no"),
+        "Fase 0b: zonas, diccionarios y captura por accion.",
     }
-    local fs = H.funciones()
-    local par = {}
-    for i, f in ipairs(fs) do
-        par[#par + 1] = f[1] .. ": " .. (f[2] and "SI" or "no")
-        if #par == 2 or i == #fs then
-            L[#L + 1] = table.concat(par, "   ")
-            par = {}
-        end
-    end
     if not (hookmetamethod and getnamecallmethod) then
-        L[#L + 1] = "AVISO: sin hookmetamethod/getnamecallmethod, la captura de remotos NO funcionara."
+        L[#L + 1] = "AVISO: sin hookmetamethod, la captura NO funcionara."
     end
     if not (setclipboard or toclipboard) then
-        L[#L + 1] = "AVISO: sin setclipboard, los trozos se imprimen en consola (/console)."
-    end
-    if not writefile then
-        L[#L + 1] = "AVISO: sin writefile, no se guardan archivos."
+        L[#L + 1] = "AVISO: sin setclipboard, los trozos van a la consola."
     end
     return table.concat(L, "\n")
 end
 
 -- INFO
 local pInfo = pagina("Info", 1)
-local infoTxt = bloque(pInfo, 190)
+local infoTxt = bloque(pInfo, 100)
 infoTxt.Text = textoInfo()
 interruptor(pInfo, "Anti-AFK", function() return E.antiAFK end,
     function() E.antiAFK = not E.antiAFK end)
 
--- DUMP
-local pDump = pagina("Dump", 2)
+-- DATOS
+local pDump = pagina("Datos", 2)
 local dumpTxt = bloque(pDump, 62)
 table.insert(refrescos, function() dumpTxt.Text = E.estadoDump end)
 boton(pDump, function()
-    return E.generando and "Generando..." or "Generar dump"
-end, generarDump)
+    return E.generando and "Generando..." or "Generar datos"
+end, generarDatos)
+interruptor(pDump, "Incluir getgc (lento)", function() return E.usarGC end,
+    function() E.usarGC = not E.usarGC end)
 
 -- CAPTURA
 local pCap = pagina("Captura", 3)
@@ -1226,7 +1181,12 @@ boton(pCap, function()
     if C.activo then return "Detener ahora" end
     return "Iniciar captura (" .. CONFIG.duracion .. " s)"
 end, iniciarCaptura)
-boton(pCap, function() return "Duracion: " .. CONFIG.duracion .. " s (tocar para cambiar)" end,
+boton(pCap, function()
+    return C.activo and ("Marca " .. (#C.marcas + 1)) or "Marca (solo durante captura)"
+end, function()
+    if C.activo then C.marcas[#C.marcas + 1] = os.clock() - C.inicio end
+end)
+boton(pCap, function() return "Duracion: " .. CONFIG.duracion .. " s (cambiar)" end,
     function()
         if C.activo then return end
         CONFIG.duracion = siguienteValor(CONFIG.duraciones, CONFIG.duracion)
@@ -1235,7 +1195,7 @@ boton(pCap, function() return "Duracion: " .. CONFIG.duracion .. " s (tocar para
 local function detener()
     corriendo = false
     C.activo = false
-    entorno.AFS_Captura = nil
+    entorno.AFS_Cap0b = nil
     for _, c in ipairs(conexiones) do
         pcall(function() c:Disconnect() end)
     end
@@ -1253,4 +1213,4 @@ local okGui = pcall(function()
 end)
 if not okGui then gui.Parent = pantallas end
 
-print("[AFS Fase 0] cargado. Executor: " .. H.executor() .. " | PlaceId " .. PID)
+print("[AFS Fase 0b] cargado. Executor: " .. H.executor() .. " | PlaceId " .. PID)
