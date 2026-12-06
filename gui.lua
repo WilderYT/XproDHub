@@ -29,26 +29,22 @@ local function theme(id, name, a, b, image, overlay)
 end
 local ThemeLibrary = {
 	theme("DefaultDark", "Default Dark", "0B0A12", "14121F", "", 0),
-	theme("Rakuzan", "Rakuzan", "5B1220", "151225", "ASSET_ID_RAKUZAN", 0.45),
+	theme("SungJinWoo", "Sung Ji Woo", "2A1260", "07060C", "https://i.imgur.com/T7EPPet.jpeg", 0.3),
+	theme("Rakuzan", "Rakuzan", "5B1220", "151225", "https://i.imgur.com/GBaowQ9.jpeg", 0.3),
 	theme("Kawaii", "Anime Kawaii", "B4558F", "3F4C8C", "ASSET_ID_KAWAII", 0.55),
 	theme("Ninja", "Chinese Ninja", "4A0E12", "08080A", "ASSET_ID_NINJA", 0.4),
 	theme("Galaxy", "Purple Galaxy", "3B1578", "090620", "ASSET_ID_GALAXY", 0.35),
 	theme("Cyberpunk", "Cyberpunk", "0E4F68", "5A0F63", "ASSET_ID_CYBERPUNK", 0.5),
 	theme("Minimal", "Minimal Anime", "4B4860", "1C192B", "ASSET_ID_MINIMAL", 0.45),
-	theme("BlackRed", "Black & Red", "050505", "570A14", "ASSET_ID_BLACKRED", 0.4),
+	theme("BlackRed", "Black & Red", "050505", "570A14", "https://i.imgur.com/K4uWRv7.jpeg", 0.3),
 }
 
--- Temas animados: 2 hojas por GIF (3 columnas), subidas al repo
-local Repo = "https://raw.githubusercontent.com/WilderYT/XproDHub/main/"
-local function gifTheme(id, name, a, b, file, sheet)
-	local t = theme(id, name, a, b, Repo .. file .. "_1.jpg", 0.35)
-	sheet.Urls = { t.Image, Repo .. file .. "_2.jpg" }
-	t.Sheet = sheet
-	table.insert(ThemeLibrary, t)
-end
-gifTheme("SungJinWoo", "Sung Jin Woo", "1B1440", "05070A", "sung", { W = 341, H = 191, PerSheet = 15, Frames = 30, Delay = 0.107 })
-gifTheme("GifAnime", "GifAnime", "12282C", "05070A", "gifanime", { W = 341, H = 191, PerSheet = 15, Frames = 25, Delay = 0.130 })
-gifTheme("Cat", "Cat", "3A2A33", "0B0A12", "cat", { W = 341, H = 252, PerSheet = 12, Frames = 24, Delay = 0.077 })
+-- Colores de botones y paneles por tema: { acento, acento secundario }
+local Accents = {
+	DefaultDark = { "8B5CF6", "D946EF" }, SungJinWoo = { "7C4DFF", "B14DFF" }, Rakuzan = { "9333EA", "E0457B" },
+	Kawaii = { "EC6FB0", "7C8CF0" }, Ninja = { "D7263D", "F97316" }, Galaxy = { "7C3AED", "C026D3" },
+	Cyberpunk = { "0891B2", "DB2BB5" }, Minimal = { "7C74A8", "A78BDA" }, BlackRed = { "E11D48", "8F1D2C" },
+}
 
 -- 4. SETTINGS (archivo si existe writefile; si no, solo la sesión)
 local Settings = { Theme = "DefaultDark", Notify = true, PillX = 0.5, PillY = 0.1 }
@@ -202,7 +198,7 @@ end
 
 -- 8. WINDOW
 local main = box(gui, UDim2.fromOffset(720, 430), UDim2.fromScale(0.5, 0.5), C.Bg, { AnchorPoint = Vector2.new(0.5, 0.5), ClipsDescendants = true, Active = true })
-round(main, 14) line(main)
+round(main, 14) line(main, C.Accent)
 local backdrop = box(main, UDim2.fromScale(1, 1), nil, Color3.new(1, 1, 1))
 round(backdrop, 14)
 backdrop.ZIndex = 1
@@ -285,39 +281,49 @@ local function openModal(title, width, height)
 end
 
 -- 11. THEME MANAGER
-local function setFrame(img, t, index)
-	local s = t.Sheet
-	img.ImageRectSize = s and Vector2.new(s.W, s.H) or Vector2.zero
-	img.ImageRectOffset = s and Vector2.new(index % s.PerSheet % 3 * s.W, index % s.PerSheet // 3 * s.H) or Vector2.zero
-end
 local function findTheme(id)
 	for _, t in ipairs(ThemeLibrary) do if t.Id == id then return t end end
 	return ThemeLibrary[1]
 end
+local heroArt
+local function repaint(t)
+	local a = Accents[t.Id] or Accents.DefaultDark
+	local base, accent = rgb("07060C"), rgb(a[1])
+	local palette = { Accent = accent, Pink = rgb(a[2]), Bg = base:Lerp(accent, 0.04), Panel = base:Lerp(accent, 0.09),
+		Second = base:Lerp(accent, 0.14), Card = base:Lerp(accent, 0.19), Border = base:Lerp(accent, 0.5) }
+	local map = {}
+	for k, v in pairs(palette) do map[C[k]:ToHex()] = v C[k] = v end
+	local function swap(o, prop) local c = map[o[prop]:ToHex()] if c then o[prop] = c end end
+	for _, o in ipairs(gui:GetDescendants()) do
+		if o:IsA("GuiObject") then
+			swap(o, "BackgroundColor3")
+			if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then swap(o, "TextColor3") end
+			if o:IsA("ScrollingFrame") then swap(o, "ScrollBarImageColor3") end
+		elseif o:IsA("UIStroke") then
+			swap(o, "Color")
+		elseif o:IsA("UIGradient") then
+			local keys = {}
+			for i, k in ipairs(o.Color.Keypoints) do keys[i] = ColorSequenceKeypoint.new(k.Time, map[k.Value:ToHex()] or k.Value) end
+			o.Color = ColorSequence.new(keys)
+		end
+	end
+	kinds.Info[2] = C.Accent
+end
 local function applyTheme(id)
 	local t = findTheme(id)
 	Settings.Theme = t.Id
+	repaint(t)
 	backGradient.Color = ColorSequence.new(t.A, t.B)
-	art.Image = ""
-	setFrame(art, t, 0)
+	art.Image, heroArt.Image = "", ""
 	shade.BackgroundTransparency = 1
 	task.spawn(function()
-		local first = asset(t.Image)
-		if t.Sheet and not t.Sheet.Ids then
-			local ids = { first, asset(t.Sheet.Urls[2]) }
-			if ids[1] ~= "" and ids[2] ~= "" then
-				pcall(function() game:GetService("ContentProvider"):PreloadAsync(ids) end)
-				t.Sheet.Ids = ids
-			end
-		end
+		local image = asset(t.Image)
 		if Settings.Theme ~= t.Id then return end
 		art.ImageTransparency = 1
-		art.Image = first
+		art.Image, heroArt.Image = image, image
 		tween(art, { ImageTransparency = 0 }, 0.35)
 		tween(shade, { BackgroundTransparency = 1 - t.Overlay }, 0.35)
-		if t.Image:match("^https://") and (first == "" or (t.Sheet and not t.Sheet.Ids)) then
-			notify("Imagen no cargó", imageError, "Error", 8)
-		end
+		if image == "" and t.Image:match("^https://") then notify("Imagen no cargó", imageError, "Error", 8) end
 	end)
 	save()
 end
@@ -325,7 +331,6 @@ local function preview(parent, t, size, pos)
 	local p = box(parent, size, pos, Color3.new(1, 1, 1))
 	round(p) gradient(p, t.A, t.B, 35)
 	local img = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop }, p)
-	setFrame(img, t, 0)
 	task.spawn(function() img.Image = asset(t.Image) end)
 	round(img)
 	return p, img
@@ -354,7 +359,6 @@ local function openThemes()
 				m[2].Text = (item == t and "✓ " or "") .. item.Name
 			end
 			big.UIGradient.Color = ColorSequence.new(t.A, t.B)
-			setFrame(bigImg, t, 0)
 			bigImg.Image = asset(t.Image)
 			bigName.Text = "  " .. t.Name
 		end)
@@ -370,13 +374,13 @@ end
 -- 12. COMPONENTS
 local searchable = {}
 local function section(column, title)
-	local s = box(column, UDim2.fromScale(1, 0), nil, C.Panel, { AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 0.18 })
+	local s = box(column, UDim2.fromScale(1, 0), nil, C.Panel, { AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 0.3 })
 	round(s, 10) line(s) pad(s, 8) list(s, 6)
 	label(s, title, 12, UDim2.new(1, 0, 0, 18), nil, nil, true)
 	return s
 end
 local function row(sec, name, desc, height)
-	local r = box(sec, UDim2.new(1, 0, 0, height or 44), nil, C.Card, { BackgroundTransparency = 0.2 })
+	local r = box(sec, UDim2.new(1, 0, 0, height or 44), nil, C.Card, { BackgroundTransparency = 0.35 })
 	round(r)
 	label(r, name, 11, UDim2.new(1, -110, 0, 18), UDim2.fromOffset(10, desc and 5 or 13))
 	if desc then label(r, desc, 9, UDim2.new(1, -66, 0, 14), UDim2.fromOffset(10, 24), C.Muted) end
@@ -457,7 +461,7 @@ end
 local function action(sec, name, text, callback)
 	local r = row(sec, name)
 	local b = button(r, "", UDim2.fromOffset(94, 30), UDim2.new(1, -102, 0.5, -15), callback, Color3.new(1, 1, 1))
-	gradient(b, C.Accent, rgb("A21CAF"))
+	gradient(b, C.Accent, C.Pink)
 	label(b, text, 11, UDim2.fromScale(1, 1), nil, nil, true).TextXAlignment = Enum.TextXAlignment.Center
 end
 local function info(sec, name, initial)
@@ -486,13 +490,13 @@ local function showTab(name)
 	tween(pages[name].frame, { Position = UDim2.new() })
 end
 local function addTab(name, icon)
-	local b = button(tabBar, icon .. " " .. name, UDim2.fromOffset(86, 32), nil, function() showTab(name) end, C.Card)
-	b.TextSize, b.TextColor3, b.BackgroundTransparency = 11, C.Muted, 1
+	local b = button(tabBar, icon .. " " .. name, UDim2.fromOffset(86, 32), nil, function() showTab(name) end, C.Accent)
+	b.TextSize, b.TextColor3, b.BackgroundTransparency = 10, C.Muted, 1
 	tabButtons[name] = b
 	local frame = scroller(body, UDim2.fromScale(1, 1), UDim2.new())
 	frame.Visible = false
 	list(frame, 8)
-	local hero = name == "Home" and box(frame, UDim2.new(1, -6, 0, 82), nil, Color3.new(1, 1, 1)) or nil
+	local hero = name == "Home" and box(frame, UDim2.new(1, -6, 0, 94), nil, Color3.new(1, 1, 1)) or nil
 	local cols = box(frame, UDim2.new(1, -6, 0, 0), nil, nil, { AutomaticSize = Enum.AutomaticSize.Y })
 	local layout = list(cols, 8, true)
 	local left = box(cols, UDim2.new(), nil, nil, { AutomaticSize = Enum.AutomaticSize.Y })
@@ -504,10 +508,18 @@ end
 
 -- 14. HOME + TABS
 local home = addTab("Home", "🏠")
-round(home.hero, 10) gradient(home.hero, rgb("3B1D73"), rgb("5B1A66"))
-label(home.hero, "BRAWL EMPIRE", 24, UDim2.new(1, -24, 0, 28), UDim2.fromOffset(14, 8), nil, true)
-label(home.hero, "NEXT GENERATION HUB  " .. Config.Version, 10, UDim2.new(1, -24, 0, 14), UDim2.fromOffset(14, 38), rgb("E9B8F5"), true)
-label(home.hero, "Welcome back, " .. player.DisplayName, 11, UDim2.new(1, -24, 0, 16), UDim2.fromOffset(14, 56))
+round(home.hero, 10) gradient(home.hero, C.Second, C.Border)
+heroArt = new("ImageLabel", { Size = UDim2.fromScale(0.6, 1), Position = UDim2.fromScale(0.4, 0), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop }, home.hero)
+round(heroArt, 10)
+new("UIGradient", { Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 0) }) }, heroArt)
+local title = box(home.hero, UDim2.new(1, -24, 0, 34), UDim2.fromOffset(14, 8))
+list(title, 7, true)
+for _, word in ipairs({ { "BRAWL", C.Text }, { "EMPIRE", C.Accent } }) do
+	local l = label(title, word[1], 28, UDim2.fromScale(0, 1), nil, word[2])
+	l.Font, l.TextTruncate, l.AutomaticSize, l.TextStrokeTransparency = Enum.Font.PermanentMarker, Enum.TextTruncate.None, Enum.AutomaticSize.X, 0.5
+end
+label(home.hero, "NEXT GENERATION HUB  " .. Config.Version, 10, UDim2.new(1, -24, 0, 14), UDim2.fromOffset(14, 46), nil, true).TextStrokeTransparency = 0.5
+label(home.hero, "Welcome back, " .. player.DisplayName, 12, UDim2.new(1, -24, 0, 18), UDim2.fromOffset(14, 66)).TextStrokeTransparency = 0.5
 
 local me = section(home.left, "Player Info")
 local profile = box(me, UDim2.new(1, 0, 0, 48))
@@ -525,7 +537,8 @@ action(me, "Username", "Copiar", function()
 	else notify("Username", player.Name) end
 end)
 
-local community = section(home.left, "Community")
+local quick = section(home.right, "Quick Settings")
+local community = section(home.right, "Community")
 info(community, "Proyecto", "Brawl Empire")
 info(community, "Créditos", "Smxth")
 for name, url in pairs(Config.Links) do
@@ -536,13 +549,20 @@ for name, url in pairs(Config.Links) do
 	end)
 end
 
-local system = section(home.right, "System Overview")
-local fps, ping = info(system, "FPS"), info(system, "Ping")
-local session = info(system, "Sesión", "00:00")
-local count = info(system, "Jugadores")
+local system = section(home.left, "System Overview")
+local tiles = box(system, UDim2.fromScale(1, 0), nil, nil, { AutomaticSize = Enum.AutomaticSize.Y })
+new("UIGridLayout", { CellSize = UDim2.new(0.5, -3, 0, 42), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, tiles)
+local function tile(name, initial)
+	local f = box(tiles, UDim2.new(), nil, C.Card, { BackgroundTransparency = 0.35 })
+	round(f)
+	label(f, name, 9, UDim2.new(1, -16, 0, 14), UDim2.fromOffset(9, 5), C.Muted)
+	return label(f, initial or "N/A", 13, UDim2.new(1, -16, 0, 18), UDim2.fromOffset(9, 20), nil, true)
+end
+local fps, ping = tile("FPS"), tile("Ping")
+local session = tile("Sesión", "00:00")
+local count = tile("Jugadores")
 info(system, "Interfaz", "Activa")
 
-local quick = section(home.right, "Quick Settings")
 local shadows = Lighting.GlobalShadows
 toggle(quick, "Performance Mode", "Desactiva sombras globales", false, function(v)
 	Lighting.GlobalShadows = not v and shadows
@@ -639,13 +659,13 @@ headerButton("×", destroy)
 local function relayout()
 	local s = gui.AbsoluteSize
 	local w, h = math.min(s.X - 16, 720), math.min(s.Y - 16, 440)
-	local inline = w >= 640
-	local top = inline and 52 or 88
+	local top = 88
 	fullSize = UDim2.fromOffset(w, h)
 	if main.Visible then main.Size = fullSize end
 	main.Position = UDim2.fromScale(0.5, 0.5)
-	tabBar.Position = inline and UDim2.fromOffset(182, 10) or UDim2.fromOffset(8, 52)
-	tabBar.Size = UDim2.fromOffset(inline and w - 336 or w - 16, 32)
+	tabBar.Position = UDim2.fromOffset(8, 50)
+	tabBar.Size = UDim2.fromOffset(w - 16, 32)
+	for _, b in pairs(tabButtons) do b.Size = UDim2.fromOffset(math.max(74, (w - 48) // 9), 32) end
 	searchBox.Size = UDim2.fromOffset(math.min(220, w - 16), 30)
 	searchBox.Position = UDim2.fromOffset(w - math.min(220, w - 16) - 8, top - 4)
 	body.Position = UDim2.fromOffset(8, top)
@@ -666,14 +686,6 @@ local frames, last, start = 0, os.clock(), os.clock()
 connect(RunService.RenderStepped, function()
 	frames += 1
 	local now = os.clock()
-	local th = findTheme(Settings.Theme)
-	local sheet = th.Sheet
-	if sheet and sheet.Ids and main.Visible then
-		local index = math.floor(now / sheet.Delay) % sheet.Frames
-		local page = sheet.Ids[index // sheet.PerSheet + 1]
-		if art.Image ~= page then art.Image = page end
-		setFrame(art, th, index)
-	end
 	if now - last < 1 then return end
 	fps.Text = tostring(math.floor(frames / (now - last) + 0.5))
 	frames, last = 0, now
