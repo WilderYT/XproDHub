@@ -124,7 +124,16 @@ local function asset(id) -- rbxassetid:// o link directo https
 	if not (writefile and custom) then imageError = "Sin getcustomasset" return "" end
 	local stage = "Falló la descarga"
 	local ok, result = pcall(function()
-		local data = game:HttpGet(id)
+		local send = request or http_request or (syn and syn.request)
+		local data
+		if send then
+			local res = send({ Url = id, Method = "GET", Headers = { ["User-Agent"] = "Mozilla/5.0" } })
+			stage = "Falló la descarga (código " .. tostring(res.StatusCode) .. ")"
+			assert(res.StatusCode == 200)
+			data = res.Body
+		else
+			data = game:HttpGet(id)
+		end
 		stage = "El link no dio una imagen"
 		local ext = (data:sub(1, 4) == "\137PNG" and ".png") or (data:sub(1, 2) == "\255\216" and ".jpg")
 		assert(ext)
@@ -135,7 +144,7 @@ local function asset(id) -- rbxassetid:// o link directo https
 		return custom(file)
 	end)
 	if not ok then
-		imageError = stage
+		imageError = stage == "Falló la descarga" and tostring(result):sub(-34) or stage
 		warn("BrawlEmpire imagen:", stage, result)
 		return ""
 	end
@@ -223,7 +232,7 @@ body.ZIndex = 4
 -- 9. NOTIFICATIONS
 local toasts = box(gui, UDim2.new(0, 240, 1, -20), UDim2.new(1, -250, 0, 10), nil, { ZIndex = 20 })
 list(toasts, 6)
-local kinds = { Success = { "✓", C.Green }, Warning = { "!", C.Yellow }, Error = { "✕", C.Red }, Info = { "i", C.Accent } }
+local kinds = { Success = { "✓", C.Green }, Warning = { "!", C.Yellow }, Error = { "X", C.Red }, Info = { "i", C.Accent } }
 local function notify(title, message, kind, duration)
 	if not Settings.Notify then return end
 	local k = kinds[kind or "Info"]
