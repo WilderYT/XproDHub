@@ -38,6 +38,11 @@ local ThemeLibrary = {
 	theme("BlackRed", "Black & Red", "050505", "570A14", "ASSET_ID_BLACKRED", 0.4),
 }
 
+-- Tema animado: hoja de sprites de 25 cuadros 
+local gifTheme = theme("GifAnime", "GifAnime", "12282C", "05070A", "https://i.imgur.com/AcjMIjZ.jpeg", 0.35)
+gifTheme.Sheet = { Cols = 4, W = 256, H = 143, Frames = 25, Delay = 0.13 }
+table.insert(ThemeLibrary, gifTheme)
+
 -- 4. SETTINGS (archivo si existe writefile; si no, solo la sesión)
 local Settings = { Theme = "DefaultDark", Notify = true, PillX = 0.5, PillY = 0.1 }
 pcall(function()
@@ -249,6 +254,11 @@ local function openModal(title, width, height)
 end
 
 -- 11. THEME MANAGER
+local function setFrame(img, t, index)
+	local s = t.Sheet
+	img.ImageRectSize = s and Vector2.new(s.W, s.H) or Vector2.zero
+	img.ImageRectOffset = s and Vector2.new(index % s.Cols * s.W, index // s.Cols * s.H) or Vector2.zero
+end
 local function findTheme(id)
 	for _, t in ipairs(ThemeLibrary) do if t.Id == id then return t end end
 	return ThemeLibrary[1]
@@ -257,6 +267,7 @@ local function applyTheme(id)
 	local t = findTheme(id)
 	Settings.Theme = t.Id
 	backGradient.Color = ColorSequence.new(t.A, t.B)
+	setFrame(art, t, 0)
 	art.Image = asset(t.Image)
 	art.ImageTransparency = 1
 	shade.BackgroundTransparency = 1
@@ -268,6 +279,7 @@ local function preview(parent, t, size, pos)
 	local p = box(parent, size, pos, Color3.new(1, 1, 1))
 	round(p) gradient(p, t.A, t.B, 35)
 	local img = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop }, p)
+	setFrame(img, t, 0)
 	task.spawn(function() img.Image = asset(t.Image) end)
 	round(img)
 	return p, img
@@ -296,6 +308,7 @@ local function openThemes()
 				m[2].Text = (item == t and "✓ " or "") .. item.Name
 			end
 			big.UIGradient.Color = ColorSequence.new(t.A, t.B)
+			setFrame(bigImg, t, 0)
 			bigImg.Image = asset(t.Image)
 			bigName.Text = "  " .. t.Name
 		end)
@@ -607,6 +620,8 @@ local frames, last, start = 0, os.clock(), os.clock()
 connect(RunService.RenderStepped, function()
 	frames += 1
 	local now = os.clock()
+	local th = findTheme(Settings.Theme)
+	if th.Sheet and main.Visible then setFrame(art, th, math.floor(now / th.Sheet.Delay) % th.Sheet.Frames) end
 	if now - last < 1 then return end
 	fps.Text = tostring(math.floor(frames / (now - last) + 0.5))
 	frames, last = 0, now
