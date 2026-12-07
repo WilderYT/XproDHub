@@ -1,5 +1,5 @@
 --[[
-    AFS Fase 1 v3 - auto train / auto quest / TP manual / codigos
+    AFS Fase 1 v4 - auto train / auto quest / TP manual / codigos / diagnostico de movimiento
     [OG] Anime Fighting Simulator (BlockZone)
     Auto train y auto quest de Boom (equipa el slot del hotbar llamando a los manejadores
     del propio juego), TP manual a zonas, canje de codigos con la interfaz del juego y
@@ -1020,9 +1020,18 @@ local function mejorZona(stat, valor)
     return mejor
 end
 
+-- Anota una linea en el diagnostico activo (toques / movimiento), si lo hay
+local function evDiag(texto)
+    local t = entorno.AFS_Toques
+    if t and t.activo then
+        t.lineas[#t.lineas + 1] = string.format("+%.2fs %s", os.clock() - t.inicio, texto)
+    end
+end
+
 local function teletransportar(pos)
     local _, r = H.personaje()
     if not r then return false end
+    evDiag("AUTO TP a " .. H.v3(pos) .. " (stat " .. tostring(A.stat) .. ")")
     r.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
     r.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
     return true
@@ -1919,11 +1928,13 @@ end
 --  * los remotos que se disparan (con argumentos y respuesta)
 -- Al terminar copia todo al portapapeles.
 -------------------------------------------------------------------
-local T = { activo = false, lineas = {}, cabecera = {}, inicio = 0, conns = {}, dur = 20, durs = { 15, 20, 40 } }
+local T = { activo = false, lineas = {}, cabecera = {}, inicio = 0, conns = {}, dur = 20, durs = { 15, 20, 40 },
+    durMov = 20, dursMov = { 20, 30, 60 }, titulo = "TOQUES", clave = "toques" }
 entorno.AFS_Toques = T
 entorno.AFS_Ganchos = entorno.AFS_Ganchos or {}
 
 function T.registrar(nombre, args)
+    if #T.lineas > 3000 then return end -- tope: una funcion llamada cada frame no debe llenar la memoria
     local texto = (H.argumentos(args):gsub("\n", " "))
     local origen = H.corto(debug.traceback("", 3), 220)
     T.lineas[#T.lineas + 1] = string.format("+%.2fs %s | %s | desde: %s", os.clock() - T.inicio, nombre, texto, origen)
@@ -1960,29 +1971,30 @@ local function finalizarToques()
     T.activo = false
     for _, c in ipairs(T.conns) do pcall(function() c:Disconnect() end) end
     T.conns = {}
-    local L = { "== DIAGNOSTICO DE TOQUES ==" }
+    local L = { "== DIAGNOSTICO DE " .. T.titulo .. " ==" }
     for _, l in ipairs(T.cabecera) do L[#L + 1] = l end
     L[#L + 1] = "-- Eventos del cliente (por tiempo)"
     if #T.lineas == 0 then L[#L + 1] = "(ninguno: no se registro ninguna llamada ni toque)" end
     for _, l in ipairs(T.lineas) do L[#L + 1] = l end
     L[#L + 1] = "-- Remotos"
     for _, l in ipairs(construirReporte()) do L[#L + 1] = l end
-    local trozos = H.trocear("TOQUES Y REMOTOS", L)
-    E.archivoCap = U.cerrarTrozos("toques", trozos, "afs_toques_" .. PID .. ".txt")
+    local trozos = H.trocear(T.titulo .. " Y REMOTOS", L)
+    E.archivoCap = U.cerrarTrozos(T.clave, trozos, "afs_" .. T.clave .. "_" .. PID .. ".txt")
     U.listaTrozos("Captura", trozos)
     local textos = {}
     for _, t in ipairs(trozos) do textos[#textos + 1] = t.texto end
     local todo = table.concat(textos, "\n\n")
     local copiado = H.copiar(#todo <= 60000 and todo or trozos[1].texto)
-    E.estadoCap = string.format("Toques listos: %d trozos, %d caracteres. %s", #trozos, #todo,
+    E.estadoCap = string.format(T.titulo .. " listo: %d trozos, %d caracteres. %s", #trozos, #todo,
         copiado and "Copiado al portapapeles." or "Sin portapapeles: usa los botones o el archivo.")
-    log("diagnostico de toques terminado")
+    log("diagnostico de " .. T.clave .. " terminado")
     pintar()
 end
 
 local function iniciarToques()
     if C.activo or T.activo then return end
     T.lineas, T.cabecera, T.conns = {}, {}, {}
+    T.titulo, T.clave = "TOQUES", "toques"
     T.inicio = os.clock()
     local cab = T.cabecera
     local m = moduloStats()
@@ -2045,6 +2057,127 @@ local function iniciarToques()
         for _, c in ipairs(T.conns) do pcall(function() c:Disconnect() end) end
         T.conns = {}
     end
+end
+
+
+-------------------------------------------------------------------
+-- DIAGNOSTICO DE MOVIMIENTO (Speed / Agility)
+-- Corre a mano (o deja el auto train activo) mientras dura la ventana. Cada 0,5 s anota
+-- posicion, velocidad, MoveDirection, WalkSpeed, estado, suelo (y si es cinta y hacia donde
+-- va), IsRunning y el valor del stat. Engancha StatModuleClient.Speed y anota los TP del
+-- propio script. Reutiliza el reporte de toques + remotos.
+-------------------------------------------------------------------
+local function piso(r, h)
+    local info = { nombre = "(nada)", cinta = false, vel = Vector3.new(0, 0, 0) }
+    local ok = pcall(function()
+        local p = RaycastParams.new()
+        p.FilterType = Enum.RaycastFilterType.Exclude
+        p.FilterDescendantsInstances = { r.Parent }
+        local res = workspace:Raycast(r.Position, Vector3.new(0, -(h.HipHeight + 8), 0), p)
+        if res and res.Instance then
+            info.nombre = H.corto(res.Instance:GetFullName(), 70)
+            info.cinta = S.Collection:HasTag(res.Instance, "TreadmillBelt")
+            info.vel = res.Instance.AssemblyLinearVelocity
+        end
+    end)
+    if not ok then info.nombre = "(error de raycast)" end
+    return info
+end
+
+local function muestraMov()
+    local h, r = H.personaje()
+    if not r then
+        evDiag("MUESTRA sin personaje")
+        return
+    end
+    local pos, vel, md = r.Position, r.AssemblyLinearVelocity, h.MoveDirection
+    local pi = piso(r, h)
+    local rel = ""
+    if pi.cinta then
+        local vp = Vector3.new(pi.vel.X, 0, pi.vel.Z)
+        local mp = Vector3.new(md.X, 0, md.Z)
+        if vp.Magnitude > 0.1 and mp.Magnitude > 0.1 then
+            rel = string.format(" sentido=%s(%.2f)", vp.Unit:Dot(mp.Unit) < 0 and "CONTRA_cinta" or "A_FAVOR", vp.Unit:Dot(mp.Unit))
+        else
+            rel = " sentido=quieto"
+        end
+    end
+    local ir = r.Parent and r.Parent:FindFirstChild("IsRunning")
+    local irv = ir and ir:IsA("ValueBase") and tostring(ir.Value) or "-"
+    local ok, estado = pcall(function() return tostring(h:GetState()) end)
+    local sp = leerStat("Speed")
+    local ag = leerStat("Agility")
+    evDiag(string.format(
+        "MUESTRA pos=%s vel=(%.1f,%.1f,%.1f)|%.1f md=(%.2f,%.2f) ws=%.1f estado=%s jump=%s piso=%s cinta=%s%s IsRunning=%s Speed=%s Agility=%s auto=%s",
+        H.v3(pos), vel.X, vel.Y, vel.Z, Vector3.new(vel.X, 0, vel.Z).Magnitude, md.X, md.Z, h.WalkSpeed,
+        ok and estado or "?", tostring(h.Jump), pi.nombre, tostring(pi.cinta), rel, irv,
+        tostring(sp), tostring(ag), A.activo and (tostring(A.stat) .. "/" .. (A.zona and A.zona.nombre or "?")) or "off"))
+end
+
+local function iniciarMov()
+    if C.activo or T.activo then return end
+    T.lineas, T.cabecera, T.conns = {}, {}, {}
+    T.titulo, T.clave = "MOVIMIENTO", "movimiento"
+    T.inicio = os.clock()
+    local cab = T.cabecera
+    local h, r = H.personaje()
+    cab[#cab + 1] = "Auto train: " .. (A.activo and ("ON " .. A.stat) or "OFF (corre a mano)")
+    if h and r then
+        cab[#cab + 1] = string.format("Humanoid: WalkSpeed=%.1f JumpPower=%.1f JumpHeight=%.1f HipHeight=%.2f",
+            h.WalkSpeed, h.JumpPower, h.JumpHeight, h.HipHeight)
+        local ch = r.Parent
+        for k, v in pairs(ch:GetAttributes()) do cab[#cab + 1] = "Personaje attr " .. tostring(k) .. "=" .. tostring(v) end
+        for _, o in ipairs(ch:GetChildren()) do
+            if o:IsA("ValueBase") then cab[#cab + 1] = "Personaje valor " .. o.Name .. " (" .. o.ClassName .. ")=" .. tostring(o.Value) end
+        end
+        local ir = ch:FindFirstChild("IsRunning")
+        if ir and ir:IsA("ValueBase") then
+            T.conns[#T.conns + 1] = ir:GetPropertyChangedSignal("Value"):Connect(function()
+                evDiag("EVENTO IsRunning=" .. tostring(ir.Value))
+            end)
+        end
+        T.conns[#T.conns + 1] = h.StateChanged:Connect(function(_, nuevo)
+            evDiag("EVENTO estado -> " .. tostring(nuevo))
+        end)
+        T.conns[#T.conns + 1] = h.Running:Connect(function(v)
+            evDiag(string.format("EVENTO Running velocidad=%.1f", v))
+        end)
+    else
+        cab[#cab + 1] = "AVISO: no hay personaje ahora mismo."
+    end
+    local m = moduloStats()
+    if m then
+        local f = rawget(m, "Speed")
+        cab[#cab + 1] = "StatModuleClient.Speed -> "
+            .. (ganchar(f, "StatModuleClient.Speed") and "enganchada" or "NO enganchada") .. " (" .. origenDe(f) .. ")"
+        local f2 = rawget(m, "Click")
+        cab[#cab + 1] = "StatModuleClient.Click -> "
+            .. (ganchar(f2, "StatModuleClient.Click") and "enganchada" or "NO enganchada") .. " (" .. origenDe(f2) .. ")"
+    else
+        cab[#cab + 1] = "StatModuleClient no disponible"
+    end
+    if not hookfunction then cab[#cab + 1] = "AVISO: sin hookfunction; solo muestras, eventos y remotos." end
+
+    T.activo = true
+    C.alTerminar = finalizarToques
+    local previa = CONFIG.duracion
+    CONFIG.duracion = T.durMov
+    iniciarCaptura()
+    CONFIG.duracion = previa
+    if not C.activo then
+        T.activo = false
+        C.alTerminar = nil
+        for _, c in ipairs(T.conns) do pcall(function() c:Disconnect() end) end
+        T.conns = {}
+        return
+    end
+    task.spawn(function()
+        while corriendo and T.activo and C.activo do
+            local ok, err = pcall(muestraMov)
+            if not ok then evDiag("ERROR en muestra: " .. H.corto(err, 100)) end
+            task.wait(0.5)
+        end
+    end)
 end
 
 
@@ -2119,7 +2252,7 @@ local function textoInfo()
         "PlaceId " .. PID .. " | GameId " .. tostring(game.GameId),
         "Train: auto train de los 6 stats + auto quest de Boom.",
         "TP: teletransporte manual a las zonas.",
-        "Captura: incluye el diagnostico de toques (se copia solo).",
+        "Captura: diagnostico de toques y de movimiento (Speed/Agility); se copian solos.",
         "Log de lo que hace el script: afs_log_" .. PID .. ".txt",
     }
     if not (hookmetamethod and getnamecallmethod) then
@@ -2203,6 +2336,14 @@ boton(pCap, function() return "Duracion de toques: " .. T.dur .. " s (cambiar)" 
     T.dur = siguienteValor(T.durs, T.dur)
 end)
 boton(pCap, function()
+    if T.activo and T.clave == "movimiento" then return "Diagnostico de movimiento en curso..." end
+    return "Diagnostico de movimiento (" .. T.durMov .. " s)"
+end, iniciarMov)
+boton(pCap, function() return "Duracion de movimiento: " .. T.durMov .. " s (cambiar)" end, function()
+    if T.activo or C.activo then return end
+    T.durMov = siguienteValor(T.dursMov, T.durMov)
+end)
+boton(pCap, function()
     if C.activo then return "Detener ahora" end
     return "Captura de remotos (" .. CONFIG.duracion .. " s)"
 end, iniciarCaptura)
@@ -2256,4 +2397,4 @@ if A.autoCodigos and A.codigos ~= "" then
     end)
 end
 
-print("[AFS Fase 1 v3] cargado. Executor: " .. H.executor() .. " | PlaceId " .. PID)
+print("[AFS Fase 1 v4] cargado. Executor: " .. H.executor() .. " | PlaceId " .. PID)
