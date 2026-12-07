@@ -18,6 +18,7 @@ local Config = {
 	File = "BrawlEmpire.json",
 	Logo = "https://i.imgur.com/Nd5iGsQ.png",
 	Links = { Discord = "", TikTok = "" }, -- pon tus enlaces
+	ExposeCore = true, -- true: publica Core en getgenv().BrawlEmpire para cargar modulos desde archivos externos (false si todo va en este archivo)
 }
 local function rgb(hex) return Color3.fromHex(hex) end
 local C = {
@@ -40,7 +41,7 @@ local F = {
 -- Se tiñen con ImageColor3 (equivale a currentColor). Registro: nombre -> PNG en base64.
 -- Biblioteca fuente: Assets/Icons (SVG + PNG + icon-manifest.json). Este bloque se regenera con `node Tools/icons.js lua --inject`.
 -- IconAlias = nombres semanticos -> id real (p.ej. dungeon -> castle). Sin duplicar PNG.
--- <ICONLIB:BEGIN> generado por Tools/icons.js (2026-12-06) - NO editar a mano
+-- <ICONLIB:BEGIN> generado por Tools/icons.js (2026-12-07) - NO editar a mano
 local IconData = {
 	home = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAADa0lEQVR42u2bXWiPURzHP2PD8tIwFEXDFMUyJTNvF8KF9zA3m0RxKbkQmZcLc8GFuHaDTF5Su2ZMpAi7oJgtuSJaa6xlNl8XO6u1zvO2Pf+/59nOr06t357zO+f7eZ7nd07n939yJDGSbRQj3P43gCXAwpEG4ADwAhDQCLw3fz8H9mV7MjlZzAFrgGvAvIDrPgL7DZBhA6ACuA7khby+C6gCbg+HV+AcUBtBPMAY06c6zU9AnhGxc4hxaoFKoDtNT8AUoD5A/HGg2KwCN3yu2ws8BCZnZKaS4m5Fkprlba2SSi39Dkrq9unXbGLHOt+4xZcbgYMVsU5SWwC85UkFUCGpy2fyLyQVhIhTHPAE/TZjJQrAWfnbPUl5EeIVGGB+djoJAPIk3QqY6IUMxr4lKfd/AQi6Sz2SKmO4Syck/fUZ52nIVytWAEGZvkPShhjzyw5JnZlYITKR6b9KWpyB5bXUxI51hYg707+TNDMD4vvaTEmNca4QUQY/E5CQHkkan0HxfS1fUl1cK0Sc2XhUFsT3tRxJF+NYIYIGGiepIWCg6iwKH9gOBMztidEwaAA3fYJ3xbkjG0IL2j5fHyyAwz5B28xqQEJa0Pb5kFdfv/OAH8BUi/8LsB5oStgBbwFQB6zy0DItynlAsYf4RmBZAsUDtAGrgfuW/xUCc6MAsFHsBLYbmkm2KqDV4i+PAmCFxdcAfE5BraMDeGnxl0UBMMXia09Rweenx2vgSmMDLTcLYywwh6PlwMSQfdqBZyahNaUZwFGgxpzzR7UtwFngGHA1jQCOAJeGGGMscAUYDVxOU11gNnA+xng1wJw0AdgK5McYLx/YnKZXoMTi+25K4WFskWXrWpImAAUW32NgT8j+d4BdIWKmojqcaHMAHAAHwAFwABwAB8ABcAAcAAfAAXAA+llPynUprCYvAC0W34wUAZhl8TVHAfDW4ltDb10w6VYGrLT4X9su9qoOLwA+eAzQ4PGI9TfbkdZQj8TC9M8xN8pmRVhKe37l8QfAtmGS6+4Cu6M8AQATgDfA/JSL/0Tvx1mdUZfBX8Am4FWKxb8ENnqJD7MPaDZJ5RTwJ0XCu4CT9Jb5W3yTRoRPZiYBa01bSm+5ys8KgekmYX7D/qOFOPv3mFe2HnhKyHJ+Nj+bc1thB8ABcAASZ/8A8nPY75uRT9gAAAAASUVORK5CYII=",
 	tractor = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAFPUlEQVR42u2bTWxWRRSGH1ooCG0w5UciCtQKRZRoKMaAkigmRlEk/mAMKJgYF0TjQlmoMYrGqKALdAMLkQUEAxpLBKtRglFQ0QUmJlAo1F9SCgEtSKslpa8LTpPPm5k797vcr63t9yaTtnPnzMx9Z86Zc87cDpLEQEYJAxxFAooEFAkoElAkoEiAG28BLYAKVI4CXwJze5UBSa7ylHoWKzzzKHjx7YBre3gdXgTmp5C7EphaCBU43Qub8eGE7YYZYc3AIaAB2ANUZqkCMyS19bAa/Jlgy46Q1OiRfymNCgz28LIXqLbt9YXj+QozYLm42VYmilscdbXAm5G6i4GxwPGY9VoNTPY8uyzLHZBbXFjoaPeAp62rzymetjcGVj8OT2RpBAuNw5766hiZ6zz1zcAqYG2aiQzuJQK6gF+BiQ6r7sP4POv7vCfYlOcO6Heu8OGBTkCTx7EZ0ASMAioGsgoQc873OwIOpDgK+xUBHR6vr0ftQFo/oAJ40iK4S4HR5samUYOxvbkD0hKwLo+2B4HXgfUeQzi7v6vAFOBdI+JRoCrH0jf9X1UgLRHvROpaPVHdckvHnQROWLmoEJMaFLgbXAxspG9jrRGUS9bJnJ+n0xJwB1AfGHw38BXwE/A7MA2YB1wOTACG9wGC2oFNwEqn7+GJk6dKOhMTe2+UNCoQa5dKWibprPoGjtt7/Weevsnv83TSKen5PJMONZJO9BESfklCwFKPcLuk2pTp5wpJezz9HpD0uaQWSUckNUk6VUASluXOLWoDyoCfzbmJ4l6g7gJ0cSyw3wKeKGYD30bqhgCXmFx3GQfcYDamwzLE3c+GJZxHnb2L0wYs8rC2LqOLiDs9/W/JoO8KSdWSZklaIOkxSbscY30WpwKbHAJtkkZneBuz0zHGGUklBbj52eYYq86XFC2xIyyK9+1MzQqrHXUjLK2eNaaFotBcAiYBIx0C2wODDDfPbRvnL1RDvvwO09+kWd+0GAJc4ahv8LnCvmhub2CgNcCSnL8fAmpidk070AhMdxjJLHF1kjxE7g4Y4xH4LTDQgsjflcBNAZlmR92YjAm4ylO/z7cDznkEhgKdGU/O5X8PSig7C3jEXrBbx/dbWQ98F6P/zUCbzxWe6TmiqgKWdnOk/R8JTo0fHOO8GpApk7RK0rkYJ6fT+imT9IHj+Y64y9FjHsZnmHPkwxLge85/6XHYDOGJgHFyrU5LIGzfDVwf2B2lwLPArUB5ojxkhJFWB2vrMz6b53tWb06MzCspXN4uR93joVhgg0PoL0kjMyTgI8cYrTGOUG1g2+eDuaHvA+rtGMtFOfA08EIGxu823J/CnAV2emRqPKm7rcBm+30pcHuC8RtCKjBU0lEHcx2Bu/skZYIZqSxQ5+j/k4BMS5LvAzqAlx3MlQGfOjK4SVEJfGxGKgs0OuoOBWS2J80Kr/E4P+XA1+b25oM5wI/ANQXOZnfFtP8HeDuftPh9wN+eZ2+YNzUvMMka4EPLGY4nW0z2jOfCaeAeW4S8kqILzNDE4YglHBtt14yxZOjd5rHFocXuCkKosj5dRvA9U89FlsSNYhdwP3EfXgUM1+ICpaU25GE8J5kRzhftkiaG+k8ygZkZJjW7JD2X4gR5JsVYy5P0nXQCoyWtvUCHZI99gJnmCC2NSaq68I3JZEZAd5kuqT7PFz8o6cEMPMgySSsTBEOvWdtE/YauxnwYBywE7rK7vO7r8VMWCB0zA7QlQUIlX3SHw1MtqdJlp1JDJBzO5G6w36P4HyNFAooEFAkoElAkYADjX/Z5owmrhymzAAAAAElFTkSuQmCC",
@@ -87,7 +88,7 @@ local IconData = {
 	external_link = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAWfmNhQlgAABZ+anVtYgAAAB5qdW1kYzJwYQARABCAAACqADibcQNjMnBhAAAAFlhqdW1iAAAAR2p1bWRjMm1hABEAEIAAAKoAOJtxA3VybjpjMnBhOmIxOTM2YzIxLTM5YzgtNDNlMC1hMjE4LTQ5ZjRhNGRkNWQwYwAAAAOTanVtYgAAAClqdW1kYzJhcwARABCAAACqADibcQNjMnBhLmFzc2VydGlvbnMAAAAAuGp1bWIAAABEanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5pbmdyZWRpZW50LnYzAAAAABhjMnNo3Y2PICSQoa3hFGYSF6OG1wAAAGxjYm9yo2lkYzpmb3JtYXRpaW1hZ2UvcG5namluc3RhbmNlSUR4LHhtcDppaWQ6OTgxMzI5ZmMtYTM1OS00NDY5LTk4YzMtYzcxMGZjOThmMDA4bHJlbGF0aW9uc2hpcGhwYXJlbnRPZgAAAeJqdW1iAAAAQWp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuYWN0aW9ucy52MgAAAAAYYzJzaPEmZMQRolVhr9jpg9IiFtgAAAGZY2JvcqJnYWN0aW9uc4KiZmFjdGlvbmtjMnBhLm9wZW5lZGpwYXJhbWV0ZXJzoWtpbmdyZWRpZW50c4GiY3VybHgtc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5pbmdyZWRpZW50LnYzZGhhc2hYIIq3hUncqCia+/WAXhQbkhBvLskH56dyoo/SPFdeM3WVpGZhY3Rpb254HWNvbS5hbnRocm9waWMuY2xhdWRlLnByb3ZpZGVkanBhcmFtZXRlcnOheB9jb20uYW50aHJvcGljLm9yaWdpbi1jb25maWRlbmNlZ3Vua25vd25rZGVzY3JpcHRpb254ZkNsYXVkZSBwcm92aWRlZCB0aGlzIGZpbGUgYXQgdGhlIHJlcXVlc3Qgb2YgYSB1c2VyIGFuZCBtYXkgaGF2ZSBjcmVhdGVkIG9yIG1vZGlmaWVkIHRoZSBmaWxlIGNvbnRlbnRzLm1zb2Z0d2FyZUFnZW50oWRuYW1lZkNsYXVkZXJhbGxBY3Rpb25zSW5jbHVkZWT1AAAAyGp1bWIAAABAanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5oYXNoLmRhdGEAAAAAGGMyc2iOjMkDZZtCZxcIV9HJvwG4AAAAgGNib3KlY2FsZ2ZzaGEyNTZjcGFkTQAAAAAAAAAAAAAAAABkaGFzaFggWEEcOQpowPkqM9Cvg2e3kuO2oyadR7SjHK8scgcCjm5kbmFtZW5qdW1iZiBtYW5pZmVzdGpleGNsdXNpb25zgaJlc3RhcnQYIWZsZW5ndGgZFooAAAI+anVtYgAAACdqdW1kYzJjbAARABCAAACqADibcQNjMnBhLmNsYWltLnYyAAAAAg9jYm9ypWNhbGdmc2hhMjU2aXNpZ25hdHVyZXhNc2VsZiNqdW1iZj0vYzJwYS91cm46YzJwYTpiMTkzNmMyMS0zOWM4LTQzZTAtYTIxOC00OWY0YTRkZDVkMGMvYzJwYS5zaWduYXR1cmVqaW5zdGFuY2VJRHgseG1wOmlpZDo5NTdkYmMwZi0yMTY2LTQ0NmMtOWUxZi01ZjI3ZTFjNzUxYWRyY3JlYXRlZF9hc3NlcnRpb25zg6JjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggireFSdyoKJr79YBeFBuSEG8uyQfnp3Kij9I8V14zdZWiY3VybHgqc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5hY3Rpb25zLnYyZGhhc2hYINDEER4eMKRo6KeoKATPHwKbxUXWbaRhUACOf7q9aqvSomN1cmx4KXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaGFzaC5kYXRhZGhhc2hYIGzYLHo8EsAoVqhYPP6/J8nFCisBtcl6wMztf9hjwgR2dGNsYWltX2dlbmVyYXRvcl9pbmZvo2RuYW1lb0FudGhyb3BpYyBGaWxlc2d2ZXJzaW9uZTEuMC4wa3NwZWNWZXJzaW9uZTIuNC4wAAAQOGp1bWIAAAAoanVtZGMyY3MAEQAQgAAAqgA4m3EDYzJwYS5zaWduYXR1cmUAAAAQCGNib3LShFkCEqIBJhghWQIKMIICBjCCAY2gAwIBAgIUQOWgCu7COdC+uIP6BkIFPWdVEwAwCgYIKoZIzj0EAwMwSTEXMBUGA1UEChMOQW50aHJvcGljLCBQQkMxLjAsBgNVBAMTJUFudGhyb3BpYyBDb250ZW50IENyZWRlbnRpYWxzIFJvb3QgQ0EwHhcNMjYwODA3MTg0MzU2WhcNMjgwODA2MTk0MzU2WjBEMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEpMCcGA1UEAxMgQW50aHJvcGljIENsYXVkZSBDb250ZW50IFNpZ25pbmcwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASYegpry1AYBRTVNL1CpTlbROnY3dey+UrsF9C3phYrATN3ZHf93Mo8RQN0KOUuOn19P4oWNFWe5n2/She9N7eTo1gwVjAOBgNVHQ8BAf8EBAMCB4AwFQYDVR0lBA4wDAYKKwYBBAGD6F4CATAMBgNVHRMBAf8EAjAAMB8GA1UdIwQYMBaAFM5R4gSBTmRbI/jjxM+aPpzB11zCMAoGCCqGSM49BAMDA2cAMGQCMDFzHRSeAXrSy1WOzkbhPZ6Km2wGTmZ/2gK18k8BQGXyqz88Rdrz6CTX9flAnYNVxgIwcF9c3fVhqmJKpi+UhasNUMko69cyX6STPfta3Q8EjyzDjzoyrol46FP6VFHhvUcJoWNwYWRZDZ4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2WEDMWlBceldReGYV/nIWvYabLM8HxEy8DAPdyxsT5S9VDC08rBU4bgx3VNv6mqH6iKGpDaLEXd5/jhRLwUX411Sq31TxmAAAAAlwSFlzAAAOxAAADsQBlSsOGwAAAjlJREFUeJztmsFOE1EUhu9LsNCQqDwB8AqsTIxbFzwCUhLjti+hbV8AQRldsGZJeAFI3bEUSHStxkT9yKTTTTtT2pn/XO7Q8yU36aKZe/5v7j2T3k4IjuM4TnoA68AAyGqOE+ASGAKvQgvD/0ZLeyQwuvNqhmHJBVyGJd8CJ+EBN8FT4O8dArLwEAGez7lasmUO31wAsAbsAb0Gz+bx2Ae2DcP/kwkAVoFPwH/0dA3C/wHOJAKATeAaO74bhH9ZrLJmAhjd+RvD8AsLmCd88T2JgI/Y01WHlwhg1PCq9vxF7Ca4SHiVgE7FZHshMouGVwnol1zgXB3OIrxKwFHJBb4ow1mFVwnIGl3gHsO3XgANw7daAILwM84TBkkLQBS+4jwh/7yerACE4UvOEwYLhY8twCK8oqgshoAkw8cSkGz4GAKSDm8tIPnwlgLEj7ou8KMYtU6WogoQh98uuUajM0ZTAeplX5wnTLJftz5TAcBWEbIq/IvknlJoBQyV4dX1xRDwUxleXV8MAcfK8Or6YghYKST8KrbDVkr1JXkidBcuAF8BmW+BabwHhNY0mYZ4D8B7QOY9YBrvAUEFCfw5Oou8lpL6jpQT9EsmuAiJUPETu6ecoEM5b2ST1K/tbUVtO8pJnlW8a0dh/7PgNZk642tFTXmtT2QCcoBD2oPuPHAM8Nj4HUEV34BHwQJgI3EJV3mNJuEnVsKB0auydcn3/AezO18G8BTYBd7fUwPMxzvgtbzhOY7jhCXlFhTV/AQMu9WpAAAAAElFTkSuQmCC",
 	loader_circle = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAWfmNhQlgAABZ+anVtYgAAAB5qdW1kYzJwYQARABCAAACqADibcQNjMnBhAAAAFlhqdW1iAAAAR2p1bWRjMm1hABEAEIAAAKoAOJtxA3VybjpjMnBhOjljNGY4MDRiLTZkMzktNDBiMy1iMDA1LTE5ZDkzNGZjZGI3MAAAAAOTanVtYgAAAClqdW1kYzJhcwARABCAAACqADibcQNjMnBhLmFzc2VydGlvbnMAAAAAuGp1bWIAAABEanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5pbmdyZWRpZW50LnYzAAAAABhjMnNoOp9z3MHoK68QX/ChoTVdsAAAAGxjYm9yo2lkYzpmb3JtYXRpaW1hZ2UvcG5namluc3RhbmNlSUR4LHhtcDppaWQ6YjQ2ODJkMmUtYzEwZS00ZTlmLThiMWUtYmU3ZjgwM2M5YWFibHJlbGF0aW9uc2hpcGhwYXJlbnRPZgAAAeJqdW1iAAAAQWp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuYWN0aW9ucy52MgAAAAAYYzJzaJNjf5l180B4hGrbfhIX/iQAAAGZY2JvcqJnYWN0aW9uc4KiZmFjdGlvbmtjMnBhLm9wZW5lZGpwYXJhbWV0ZXJzoWtpbmdyZWRpZW50c4GiY3VybHgtc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5pbmdyZWRpZW50LnYzZGhhc2hYIHGWis67/MtXxdU2POqYMOelihO8x13IVwzy/SuFzDjlpGZhY3Rpb254HWNvbS5hbnRocm9waWMuY2xhdWRlLnByb3ZpZGVkanBhcmFtZXRlcnOheB9jb20uYW50aHJvcGljLm9yaWdpbi1jb25maWRlbmNlZ3Vua25vd25rZGVzY3JpcHRpb254ZkNsYXVkZSBwcm92aWRlZCB0aGlzIGZpbGUgYXQgdGhlIHJlcXVlc3Qgb2YgYSB1c2VyIGFuZCBtYXkgaGF2ZSBjcmVhdGVkIG9yIG1vZGlmaWVkIHRoZSBmaWxlIGNvbnRlbnRzLm1zb2Z0d2FyZUFnZW50oWRuYW1lZkNsYXVkZXJhbGxBY3Rpb25zSW5jbHVkZWT1AAAAyGp1bWIAAABAanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5oYXNoLmRhdGEAAAAAGGMyc2j2fmI/qfaAgby3ZD/2k6YXAAAAgGNib3KlY2FsZ2ZzaGEyNTZjcGFkTQAAAAAAAAAAAAAAAABkaGFzaFgg+J3yftJmTVt7m4w9a3hrLK86HpeM16eyyKVOrvPmCr5kbmFtZW5qdW1iZiBtYW5pZmVzdGpleGNsdXNpb25zgaJlc3RhcnQYIWZsZW5ndGgZFooAAAI+anVtYgAAACdqdW1kYzJjbAARABCAAACqADibcQNjMnBhLmNsYWltLnYyAAAAAg9jYm9ypWNhbGdmc2hhMjU2aXNpZ25hdHVyZXhNc2VsZiNqdW1iZj0vYzJwYS91cm46YzJwYTo5YzRmODA0Yi02ZDM5LTQwYjMtYjAwNS0xOWQ5MzRmY2RiNzAvYzJwYS5zaWduYXR1cmVqaW5zdGFuY2VJRHgseG1wOmlpZDpmOWQzMjkwYi0yNTkzLTQxYjgtODhkYS01ZmUyMTcxOTBlYWVyY3JlYXRlZF9hc3NlcnRpb25zg6JjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggcZaKzrv8y1fF1TY86pgw56WKE7zHXchXDPL9K4XMOOWiY3VybHgqc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5hY3Rpb25zLnYyZGhhc2hYIIu1LCCNRj4bxPDAX6B81J1lu3m5tmMCa6TAnZXPg2n0omN1cmx4KXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaGFzaC5kYXRhZGhhc2hYIBPLr2WNUrAlfYXBTD36itBTFKeBGG30tV54nPbBr8WpdGNsYWltX2dlbmVyYXRvcl9pbmZvo2RuYW1lb0FudGhyb3BpYyBGaWxlc2d2ZXJzaW9uZTEuMC4wa3NwZWNWZXJzaW9uZTIuNC4wAAAQOGp1bWIAAAAoanVtZGMyY3MAEQAQgAAAqgA4m3EDYzJwYS5zaWduYXR1cmUAAAAQCGNib3LShFkCEqIBJhghWQIKMIICBjCCAY2gAwIBAgIUQOWgCu7COdC+uIP6BkIFPWdVEwAwCgYIKoZIzj0EAwMwSTEXMBUGA1UEChMOQW50aHJvcGljLCBQQkMxLjAsBgNVBAMTJUFudGhyb3BpYyBDb250ZW50IENyZWRlbnRpYWxzIFJvb3QgQ0EwHhcNMjYwODA3MTg0MzU2WhcNMjgwODA2MTk0MzU2WjBEMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEpMCcGA1UEAxMgQW50aHJvcGljIENsYXVkZSBDb250ZW50IFNpZ25pbmcwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASYegpry1AYBRTVNL1CpTlbROnY3dey+UrsF9C3phYrATN3ZHf93Mo8RQN0KOUuOn19P4oWNFWe5n2/She9N7eTo1gwVjAOBgNVHQ8BAf8EBAMCB4AwFQYDVR0lBA4wDAYKKwYBBAGD6F4CATAMBgNVHRMBAf8EAjAAMB8GA1UdIwQYMBaAFM5R4gSBTmRbI/jjxM+aPpzB11zCMAoGCCqGSM49BAMDA2cAMGQCMDFzHRSeAXrSy1WOzkbhPZ6Km2wGTmZ/2gK18k8BQGXyqz88Rdrz6CTX9flAnYNVxgIwcF9c3fVhqmJKpi+UhasNUMko69cyX6STPfta3Q8EjyzDjzoyrol46FP6VFHhvUcJoWNwYWRZDZ4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2WED2qSU4eBJqgVRgl915ZqxLOrr9BTPsnMCZOvtTL+P9DXiDgRVWw5E5un3W78CDwwApaQqt2stvHA5FxB14ExH4JLeLBQAAAAlwSFlzAAAOxAAADsQBlSsOGwAAA5xJREFUeJzt2+vLZVMcwPFlZsJgMLkklyiUkprJJU2ieQyJF/4AUVKPS5hxLwxPoxBGeDHFC1Ek0jOjxlB4OQ0v1CQad0MGRS65TAw+Wp311HTaa5855+wz9tlnf+u8OvW7rLV+a63fb/12CC0tLS0towcHYQWmcTcew3N4Fo/iLlyNC3F4GHewD6bwCN7BLv3xMZ7AsjBO4FCswoeq4d8oL9QdHIAH8Lvq+QXzQ13BpdhudPyDhaFu4GDM9unMb/gIm/EKNmJLivnc6pkNdQPH4709cPiv5OhKLC1bypiHU9JJ8TLexeNxoEOdwNn4rofjX6Xj7qjQJHBOj40u/ncn9g1NA6fhpxLnX8cJoYlgMT4tcT7G6rzQVLA+43i84U2HJoPLS25pV4Qmo7P0f8gMwOrQdHSSmSI2NTrmIzgSfxQ4H0+CY0LTwZrM7Nc/OxsWzMeOAue3N/KS0w0umNjZj2BtgfM7Y8EjTAI6Zaxu1odJAAemNLablWESwPmZ+D8jTAI65emiSs6CMAno5PPdfBLGCCzBuvRbUsUJsCWMl/M7u06vPR8EndeabjaGMSHNejfr+hHwzJgPwIYC+5+fpBB4s8D+pyZmE8QHBfY/2I+A6Uy1t/bHYLQxU7W+th8hU8b0IoSzMrYvr+IqvCrUHNxWYPef8fG2imRoQ6g5eLXA7s2DCFqbGcnDQk3B0ZmVe/8gwlZkYummMH4lvHMHLYl9XSDsyzqWxLA/vi2w9/3YrjOo0JnMiN4cagbuzdh63TBCj8iUxX/GsaEm4KSu5Gf31ppFwwp/KDOyr9XhYSSF6hsZG9dU1fX1fUbBTCVeDGdffJUu4rPK+opwWcnj6JWVKBnMrhvkubhqZbMZRX8PtdEMbs+NSXcRL45C4SJsKxnxJ/dGspRiPrfs5469Q0al/FT8WKI8bkYnjkR5R//JeKtE/46Rn05YlirEOeJxdE+8mFSoc78ks+iom+NXnF6VzlJwJr4pMWZuNmaGeUaPeQduzdxIdyf+v3RQPQOB47BVb3albtBbUq6+oEd8xzC7JjVXxuSrF1v/t0uZzjcAL+mPuIy/wNtpYDal1PvzHku8iBeGvulVAS5JF4+9RWzXuyjUCSxM6WjcjEZF3Hzvq2XneFcH+fWZyuygxBR8dZ2LMYXgvFiOTq3xRZWaMral74qm6pB0VfVFyfKYO+D2VHKLT3BP42HcgatSJWrx8BpbWlpaWkIv/gNNSR8qFB2RhgAAAABJRU5ErkJggg==",
 }
-local IconAlias = { farm = "tractor", sub_farm = "sprout", sea_esp = "compass", player = "user", trials = "swords", shop = "cart", misc = "settings", status = "shield", credits = "users", minimize = "minus", close = "x", shield_check = "shield", alert_triangle = "warning", circle_x = "error", refresh_cw = "refresh", dungeon = "castle", key = "key_round" }
+local IconAlias = { farm = "tractor", sub_farm = "sprout", sea_esp = "compass", player = "user", trials = "swords", shop = "cart", misc = "settings", status = "shield", credits = "users", minimize = "minus", close = "x", shield_check = "shield", alert_triangle = "warning", circle_x = "error", refresh_cw = "refresh", dungeon = "castle", key = "key_round", games = "globe" }
 -- <ICONLIB:END>
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local B64Map = {}
@@ -125,33 +126,36 @@ local function theme(id, name, a, b, image, overlay)
 end
 local ThemeLibrary = {
 	theme("DefaultDark", "Default Dark", "0B0A12", "14121F", "", 0),
-	theme("SungJinWoo", "Sung Ji Woo", "2A1260", "07060C", "https://i.imgur.com/T7EPPet.jpeg", 0.3),
 	theme("Rakuzan", "Rakuzan", "5B1220", "151225", "https://i.imgur.com/GBaowQ9.jpeg", 0.3),
-	theme("Kawaii", "Anime Kawaii", "B4558F", "3F4C8C", "ASSET_ID_KAWAII", 0.55),
+	theme("BlackHole", "Black Hole", "02020A", "10122E", "https://i.imgur.com/V4T4Qa8.jpeg", 0.4),
 	theme("Ninja", "Chinese Ninja", "4A0E12", "08080A", "ASSET_ID_NINJA", 0.4),
 	theme("Galaxy", "Purple Galaxy", "3B1578", "090620", "ASSET_ID_GALAXY", 0.35),
 	theme("Cyberpunk", "Cyberpunk", "0E4F68", "5A0F63", "ASSET_ID_CYBERPUNK", 0.5),
 	theme("Minimal", "Minimal Anime", "4B4860", "1C192B", "ASSET_ID_MINIMAL", 0.45),
 	theme("BlackRed", "Black & Red", "050505", "570A14", "https://i.imgur.com/K4uWRv7.jpeg", 0.3),
+	theme("WineRed", "Wine Red", "12040A", "4A0A1A", "", 0),
 }
 
 -- Colores de botones y paneles por tema: { acento, acento secundario }
 local Accents = {
-	DefaultDark = { "8B5CF6", "D946EF" }, SungJinWoo = { "7C4DFF", "B14DFF" }, Rakuzan = { "9333EA", "E0457B" },
-	Kawaii = { "EC6FB0", "7C8CF0" }, Ninja = { "D7263D", "F97316" }, Galaxy = { "7C3AED", "C026D3" },
+	DefaultDark = { "8B5CF6", "D946EF" }, Rakuzan = { "9333EA", "E0457B" }, BlackHole = { "6366F1", "F5A524" },
+	Ninja = { "D7263D", "F97316" }, Galaxy = { "7C3AED", "C026D3" },
 	Cyberpunk = { "0891B2", "DB2BB5" }, Minimal = { "7C74A8", "A78BDA" }, BlackRed = { "E11D48", "8F1D2C" },
+	WineRed = { "C8203F", "FF5A6E" },
 }
 
 -- 4. SETTINGS (archivo si existe writefile; si no, solo la sesión)
-local Settings = { Theme = "DefaultDark", Notify = true, PillX = 0.5, PillY = 0.1 }
+local Settings = { Theme = "DefaultDark", Notify = true, PillX = 0.5, PillY = 0.1, Modules = {} } -- Modules[Id] = ajustes de cada modulo de juego
 pcall(function()
 	local raw = (isfile and isfile(Config.File) and readfile(Config.File)) or player:GetAttribute("BrawlEmpire")
 	if raw then
 		for k, v in pairs(HttpService:JSONDecode(raw)) do Settings[k] = v end
 	end
 end)
+if type(Settings.Modules) ~= "table" then Settings.Modules = {} end -- archivo antiguo o corrupto
 local function save()
-	local raw = HttpService:JSONEncode(Settings)
+	local ok, raw = pcall(HttpService.JSONEncode, HttpService, Settings) -- un modulo con datos no serializables no debe romper el guardado
+	if not ok then warn("BrawlEmpire: no se pudieron guardar los ajustes:", raw) return end
 	player:SetAttribute("BrawlEmpire", raw)
 	if writefile then pcall(writefile, Config.File, raw) end
 end
@@ -658,13 +662,14 @@ local function showTab(name)
 	pages[name].frame.Position = UDim2.fromOffset(0, 10)
 	tween(pages[name].frame, { Position = UDim2.new() })
 end
-local function addTab(name, ic)
-	local b = button(tabBar, name, UDim2.fromOffset(0, 32), nil, function() showTab(name) end, C.Accent)
+local function addTab(name, ic, key)
+	key = key or name -- name = texto visible; key = clave interna (los modulos usan "<Id>/<Nombre>")
+	local b = button(tabBar, name, UDim2.fromOffset(0, 32), nil, function() showTab(key) end, C.Accent)
 	b.AutomaticSize = Enum.AutomaticSize.X
 	b.TextSize, b.TextColor3, b.BackgroundTransparency = 10, C.Muted, 1
 	new("UIPadding", { PaddingLeft = UDim.new(0, 29), PaddingRight = UDim.new(0, 13) }, b)
-	tabButtons[name] = b
-	tabIcons[name] = icon(b, ic, 14, UDim2.new(0, -21, 0.5, -7), C.Muted)
+	tabButtons[key] = b
+	tabIcons[key] = icon(b, ic, 14, UDim2.new(0, -21, 0.5, -7), C.Muted)
 	local frame = scroller(body, UDim2.fromScale(1, 1), UDim2.new())
 	frame.Visible = false
 	list(frame, 8)
@@ -674,9 +679,9 @@ local function addTab(name, ic)
 	local right = box(cols, UDim2.new(), nil, nil, { AutomaticSize = Enum.AutomaticSize.Y })
 	list(left, 8) list(right, 8)
 	local hero = name == "Home" and box(right, UDim2.new(1, 0, 0, 100), nil, Color3.new(1, 1, 1)) or nil
-	pages[name] = { frame = frame, layout = layout, left = left, right = right, hero = hero,
+	pages[key] = { frame = frame, layout = layout, left = left, right = right, hero = hero,
 		ratio = name == "Home" and 0.36 or 0.5, rightOrder = right.LayoutOrder }
-	return pages[name]
+	return pages[key]
 end
 
 -- 14. HOME + TABS
@@ -877,6 +882,486 @@ local function relayout()
 end
 connect(gui:GetPropertyChangedSignal("AbsoluteSize"), relayout)
 
+-- 15. UNIVERSAL CORE (Fase 2) - API publica para modulos de juego
+-- Todo cuelga de la tabla Core: registrar modulos, ajustes o servicios NO consume locales ni upvalues del script
+-- (limites de Luau: 200 locales por funcion y 60 upvalues por closure). Referencia: Docs/UNIVERSAL_CORE.md
+-- Un modulo vive en su propio archivo (Modules/Template.module.lua) y se registra con Core.Modules.register({...}).
+-- <CORE:BEGIN>
+local Core = {
+	API = 1, Version = Config.Version, closed = false,
+	Experience = { GameId = game.GameId, PlaceId = game.PlaceId }, -- identificacion de la experiencia actual
+	C = C, F = F, notify = notify, save = save,
+	UI = { new = new, tween = tween, round = round, line = line, box = box, label = label, button = button, icon = icon,
+		iconButton = iconButton, gradient = gradient, list = list, pad = pad, scroller = scroller, section = section,
+		row = row, toggle = toggle, slider = slider, dropdown = dropdown, input = input, action = action, info = info },
+	Modal = { open = openModal, close = closeModal },
+	Tabs = { show = showTab },
+	Theme = { apply = applyTheme, open = openThemes, list = ThemeLibrary, current = function() return Settings.Theme end },
+	Icons = {},
+	Auth = { tier = "free" }, -- Fase 3 (Key System) establecera "premium" solo tras validar con el backend
+	Modules = { registry = {}, order = {}, active = {}, state = {}, booted = false },
+}
+
+function Core.Auth.has(tier) return tier == "free" or Core.Auth.tier == tier end
+function Core.Experience.refresh() Core.Experience.GameId, Core.Experience.PlaceId = game.GameId, game.PlaceId end
+
+-- Textos del Core (un solo sitio). Core.T(clave, ...) cae a es y despues a la propia clave. Añadir un idioma = añadir una tabla.
+Core.Localization = { Current = "es", Languages = { en = {}, es = {
+	["sel.title"] = "Game Selector", ["sel.empty"] = "Sin módulos registrados", ["sel.empty.hint"] = "Ejecuta un módulo después del hub",
+	["sel.row"] = "v%s · GameId %s",
+	["status.active"] = "ACTIVO", ["status.compatible"] = "COMPATIBLE", ["status.incompatible"] = "INCOMPATIBLE",
+	["status.locked"] = "BLOQUEADO", ["status.error"] = "ERROR",
+	["exp.title"] = "Experiencia actual", ["exp.name"] = "Nombre", ["exp.unknown"] = "Desconocido",
+	["unsupp.title"] = "Experiencia no compatible",
+	["unsupp.body"] = "Brawl Empire aún no tiene un módulo para esta experiencia. El resto del hub (ajustes, temas y notificaciones) sigue disponible.",
+	["unsupp.copy.name"] = "Identificadores", ["unsupp.copy"] = "Copiar", ["unsupp.copied"] = "IDs copiados",
+	["detail.title"] = "Juego seleccionado", ["detail.none"] = "Selecciona un juego de la lista",
+	["detail.name"] = "Nombre", ["detail.version"] = "Versión", ["detail.plan"] = "Plan", ["detail.status"] = "Estado", ["detail.current"] = "Tu PlaceId",
+	["detail.incompat.title"] = "Experiencia incompatible",
+	["detail.incompat.body"] = "Este módulo solo funciona en la experiencia para la que fue creado. Sus funciones están bloqueadas aquí, aunque lo selecciones.",
+	["detail.locked.title"] = "Módulo bloqueado",
+	["detail.locked.body"] = "Requiere Premium. El sistema de claves aún no está disponible, así que sus funciones siguen bloqueadas.",
+	["detail.error.title"] = "Error al cargar", ["detail.error.body"] = "El módulo falló al cargar (detalles en la consola F9).",
+	["act.open.name"] = "Pestañas del módulo", ["act.open"] = "Abrir", ["act.load.name"] = "Módulo", ["act.load"] = "Cargar",
+	["act.unload"] = "Descargar", ["act.retry"] = "Reintentar",
+	["notify.active"] = "Módulo listo", ["notify.incompatible"] = "Experiencia incompatible: funciones bloqueadas",
+	["notify.compatible"] = "Módulo compatible", ["notify.locked"] = "Requiere Premium", ["notify.error"] = "No se pudo cargar (ver consola)", ["notify.unloaded"] = "Módulo descargado",
+	["tier.free"] = "Free", ["tier.premium"] = "Premium",
+	["mod.loaded"] = "Módulo %s cargado", ["mod.error"] = "Error al cargar el módulo (ver consola)",
+} } }
+function Core.T(key, ...)
+	local L = Core.Localization
+	local text = (L.Languages[L.Current] or {})[key] or L.Languages.es[key] or key
+	if select("#", ...) > 0 then
+		local ok, out = pcall(string.format, text, ...)
+		return ok and out or text
+	end
+	return text
+end
+
+-- Iconos: misma biblioteca que Assets/Icons (IconData + IconAlias). Un modulo puede AÑADIR iconos, nunca reemplazar los existentes.
+function Core.Icons.resolve(name) return IconAlias[name] or name end
+function Core.Icons.has(name) return IconData[IconAlias[name] or name] ~= nil end
+function Core.Icons.register(name, data)
+	if type(name) ~= "string" or not name:match("^[a-z][a-z0-9_]*$") then return false, "id de icono invalido: " .. tostring(name) end
+	if type(data) ~= "string" or #data < 20 or #data % 4 ~= 0 or not data:match("^[A-Za-z0-9+/=]+$") then return false, "PNG base64 invalido: " .. name end
+	if IconData[name] or IconAlias[name] then return false, "el icono ya existe (no se reemplaza): " .. name end
+	IconData[name] = data
+	iconAssets[name] = nil
+	return true
+end
+
+do -- helpers privados: los locales de este bloque se liberan al terminar
+	local M = Core.Modules
+	local env = (getgenv and getgenv()) or _G
+	local listeners = {}
+	local function emit() for _, fn in ipairs(listeners) do pcall(fn) end end -- avisa a quien observe cambios (p. ej. el Game Selector)
+
+	local function copy(v)
+		if type(v) ~= "table" then return v end
+		local t = {}
+		for k, x in pairs(v) do t[k] = copy(x) end
+		return t
+	end
+	local function matches(def) -- GameId (universo) o PlaceId REALES: se leen de `game` en cada comprobacion.
+		local gid, pid = game.GameId, game.PlaceId -- Core.Experience es solo informativo: modificarlo no puede falsear la validacion
+		for _, v in ipairs(def.GameIds or {}) do if gid ~= 0 and v == gid then return true end end -- el 0 de un lugar sin publicar nunca coincide
+		for _, v in ipairs(def.PlaceIds or {}) do if pid ~= 0 and v == pid then return true end end
+		return false
+	end
+	local function validate(def) -- devuelve nil si es valido, o el motivo del rechazo
+		if type(def) ~= "table" then return "el modulo debe ser una tabla" end
+		if type(def.Id) ~= "string" or #def.Id > 40 or not def.Id:match("^[%w_%-]+$") then return "Id invalido (letras, numeros, _ y -; max. 40)" end
+		if type(def.Name) ~= "string" or def.Name == "" then return "Name es obligatorio" end
+		if type(def.Version) ~= "string" then return "Version es obligatoria (texto, p. ej. \"0.1.0\")" end
+		if def.Tier ~= nil and def.Tier ~= "free" and def.Tier ~= "premium" then return "Tier debe ser \"free\" o \"premium\"" end
+		if def.Api ~= nil and (type(def.Api) ~= "number" or def.Api > Core.API) then return "requiere un Core mas nuevo (API " .. tostring(def.Api) .. ")" end
+		if M.registry[def.Id] then return "ya existe un modulo con el Id " .. def.Id .. " (usa Core.Modules.unregister)" end
+		local count = 0
+		for _, field in ipairs({ "GameIds", "PlaceIds" }) do
+			local ids = def[field]
+			if ids ~= nil then
+				if type(ids) ~= "table" then return field .. " debe ser una lista" end
+				for _, v in ipairs(ids) do
+					if type(v) ~= "number" or v <= 0 or v % 1 ~= 0 then return field .. " solo admite enteros positivos" end
+					count = count + 1
+				end
+			end
+		end
+		if count == 0 then return "declara al menos un GameId o PlaceId" end
+		for _, field in ipairs({ "Tabs", "Icons", "IconData" }) do
+			if def[field] ~= nil and type(def[field]) ~= "table" then return field .. " debe ser una tabla" end
+		end
+		if def.Icon ~= nil and type(def.Icon) ~= "string" then return "Icon debe ser el id de un icono de la biblioteca (texto)" end
+		local seen = {}
+		for i, t in ipairs(def.Tabs or {}) do
+			if type(t) ~= "table" or type(t.Name) ~= "string" or t.Name == "" or type(t.Build) ~= "function" then
+				return "Tabs[" .. i .. "] necesita Name (texto) y Build (funcion)"
+			end
+			if seen[t.Name] then return "pestaña repetida: " .. t.Name end
+			seen[t.Name] = true
+		end
+		if def.Defaults ~= nil and (type(def.Defaults) ~= "table" or not pcall(HttpService.JSONEncode, HttpService, def.Defaults)) then
+			return "Defaults debe ser una tabla serializable (texto, numeros, booleanos, listas)"
+		end
+		if (def.OnLoad ~= nil and type(def.OnLoad) ~= "function") or (def.OnUnload ~= nil and type(def.OnUnload) ~= "function") then
+			return "OnLoad y OnUnload deben ser funciones"
+		end
+		return nil
+	end
+
+	-- Settings.Modules[Id]: configuracion independiente por modulo. Rellena los Defaults que falten o tengan otro tipo.
+	function M.settings(id, defaults)
+		if type(Settings.Modules) ~= "table" then Settings.Modules = {} end
+		local mine = Settings.Modules[id]
+		if type(mine) ~= "table" then mine = {} Settings.Modules[id] = mine end
+		for k, v in pairs(defaults or {}) do
+			if type(mine[k]) ~= type(v) then mine[k] = copy(v) end
+		end
+		return mine
+	end
+	function M.resetSettings(id)
+		local mine = type(Settings.Modules) == "table" and Settings.Modules[id]
+		if type(mine) ~= "table" then return false end
+		for k in pairs(mine) do mine[k] = nil end
+		for k, v in pairs(M.registry[id] and M.registry[id].Defaults or {}) do mine[k] = copy(v) end
+		save()
+		return true
+	end
+
+	local function makeContext(def, inst) -- ctx: lo unico que ve un modulo del Core
+		local settings = M.settings(def.Id, def.Defaults)
+		local ctx = { id = def.Id, name = def.Name, version = def.Version, tier = def.Tier or "free", experience = Core.Experience,
+			ui = Core.UI, C = C, F = F, auth = Core.Auth, settings = settings, notify = notify, save = save }
+		function ctx.bind(key, fn) -- callback para toggle/slider: guarda ctx.settings[key] y luego llama a fn(valor)
+			return function(v)
+				settings[key] = v
+				save()
+				if fn then fn(v) end
+			end
+		end
+		function ctx.connect(signal, fn) -- conexion que el Core desconecta al descargar el modulo
+			local c = signal:Connect(fn)
+			table.insert(inst.conns, c)
+			return c
+		end
+		function ctx.onUnload(fn) table.insert(inst.cleanups, fn) end
+		function ctx.reset() return M.resetSettings(def.Id) end
+		function ctx.log(...) warn("[BrawlEmpire:" .. def.Id .. "]", ...) end
+		return ctx
+	end
+
+	local function pruneSearch() -- quita del buscador las filas cuyos objetos ya no existen
+		for i = #searchable, 1, -1 do
+			if not searchable[i][1]:IsDescendantOf(gui) then table.remove(searchable, i) end
+		end
+	end
+	function M.pruneSearch() pruneSearch() end
+
+	local function teardown(inst) -- deshace TODO lo que el modulo creo: cleanups, conexiones, pestañas y filas del buscador
+		for i = #inst.cleanups, 1, -1 do
+			local ok, err = pcall(inst.cleanups[i])
+			if not ok then warn("BrawlEmpire modulo " .. inst.def.Id .. " (onUnload):", err) end
+		end
+		for _, c in ipairs(inst.conns) do pcall(c.Disconnect, c) end
+		for _, key in ipairs(inst.tabs) do
+			if current == key and not Core.closed then current = nil showTab("Home") end
+			local p, b = pages[key], tabButtons[key]
+			pages[key], tabButtons[key], tabIcons[key] = nil, nil, nil
+			if p then p.frame:Destroy() end
+			if b then b:Destroy() end
+		end
+		inst.tabs, inst.conns, inst.cleanups = {}, {}, {}
+		pruneSearch()
+	end
+
+	function M.register(def)
+		if Core.closed then return false, "el Core esta cerrado" end
+		local err = validate(def)
+		if err then
+			warn("BrawlEmpire: modulo no registrado -", err)
+			return false, err
+		end
+		for name, data in pairs(def.IconData or {}) do -- iconos propios del modulo (se añaden, nunca reemplazan)
+			local ok, why = Core.Icons.register(name, data)
+			if not ok then warn("BrawlEmpire modulo " .. def.Id .. ":", why) end
+		end
+		for _, name in ipairs(def.Icons or {}) do
+			if not Core.Icons.has(name) then warn("BrawlEmpire modulo " .. def.Id .. ": icono no registrado:", name) end
+		end
+		for _, t in ipairs(def.Tabs or {}) do
+			if t.Icon and not Core.Icons.has(t.Icon) then warn("BrawlEmpire modulo " .. def.Id .. ": icono no registrado:", t.Icon) end
+		end
+		if def.Icon and not Core.Icons.has(def.Icon) then warn("BrawlEmpire modulo " .. def.Id .. ": icono no registrado:", def.Icon) end
+		M.registry[def.Id] = def
+		table.insert(M.order, def.Id)
+		M.state[def.Id] = "registered"
+		emit()
+		if M.booted then M.load(def.Id) end
+		return true, def.Id
+	end
+
+	function M.load(id)
+		local def = M.registry[id]
+		if not def then return false, "modulo no registrado" end
+		if M.active[id] then return true end
+		if Core.closed then return false, "el Core esta cerrado" end
+		if not matches(def) then M.state[id] = "incompatible" emit() return false, "no coincide con esta experiencia" end
+		if not Core.Auth.has(def.Tier or "free") then M.state[id] = "locked" emit() return false, "requiere Premium" end
+		local inst = { def = def, tabs = {}, conns = {}, cleanups = {} }
+		inst.ctx = makeContext(def, inst)
+		local ok, err = pcall(function()
+			if def.OnLoad then def.OnLoad(inst.ctx) end
+			for _, t in ipairs(def.Tabs or {}) do
+				local key = def.Id .. "/" .. t.Name -- clave unica: nunca choca con pestañas del Core ni de otros modulos
+				local page = addTab(t.Name, t.Icon or "home", key)
+				table.insert(inst.tabs, key)
+				t.Build(inst.ctx, page)
+			end
+		end)
+		if not ok then
+			teardown(inst)
+			M.state[id] = "error"
+			warn("BrawlEmpire modulo " .. id .. ":", err)
+			notify(def.Name, Core.T("mod.error"), "Error")
+			emit()
+			return false, tostring(err)
+		end
+		M.active[id], M.state[id] = inst, "active"
+		relayout() -- da tamaño a las columnas de las pestañas nuevas
+		notify(def.Name, Core.T("mod.loaded", def.Version), "Success")
+		emit()
+		return true
+	end
+
+	function M.unload(id)
+		local inst = M.active[id]
+		if not inst then return false end
+		M.active[id], M.state[id] = nil, "registered"
+		if inst.def.OnUnload then
+			local ok, err = pcall(inst.def.OnUnload, inst.ctx)
+			if not ok then warn("BrawlEmpire modulo " .. id .. " (OnUnload):", err) end
+		end
+		teardown(inst)
+		emit()
+		return true
+	end
+
+	function M.unregister(id) -- permite recargar un modulo (volver a ejecutar su archivo)
+		if not M.registry[id] then return false end
+		M.unload(id)
+		M.registry[id], M.state[id] = nil, nil
+		if M.selected == id then M.selected = nil end
+		table.remove(M.order, table.find(M.order, id))
+		emit()
+		return true
+	end
+
+	function M.resolve() -- (re)evalua todos los modulos: Fase 3 lo llamara cuando cambie Core.Auth.tier
+		for _, id in ipairs(M.order) do
+			if not M.active[id] and M.state[id] ~= "error" then M.load(id) end
+		end
+	end
+	function M.boot()
+		if M.booted then return end
+		M.booted = true
+		M.resolve()
+	end
+	function M.compatible(id) return M.registry[id] ~= nil and matches(M.registry[id]) end
+	function M.status(id) return M.state[id] end -- registered | active | incompatible | locked | error | nil
+	function M.activeList()
+		local out = {}
+		for _, id in ipairs(M.order) do if M.active[id] then table.insert(out, id) end end
+		return out
+	end
+	-- Compatibilidad = lo que ve el usuario. active (cargado) | compatible (coincide, no cargado) | incompatible | locked | error
+	function M.compat(id)
+		local d = M.registry[id]
+		if not d then return nil end
+		if M.active[id] then return "active" end
+		if M.state[id] == "error" then return "error" end
+		if not matches(d) then return "incompatible" end
+		if not Core.Auth.has(d.Tier or "free") then return "locked" end
+		return "compatible"
+	end
+	function M.describe(id)
+		local d = M.registry[id]
+		if not d then return nil end
+		return { Id = id, Name = d.Name, Version = d.Version, Tier = d.Tier or "free", Icon = d.Icon or "games",
+			GameIds = d.GameIds or {}, PlaceIds = d.PlaceIds or {}, State = M.state[id], Compat = M.compat(id) }
+	end
+	function M.info()
+		local out = {}
+		for _, id in ipairs(M.order) do table.insert(out, M.describe(id)) end
+		return out
+	end
+	function M.supported() -- ¿algun modulo registrado coincide con esta experiencia?
+		for _, id in ipairs(M.order) do if matches(M.registry[id]) then return true end end
+		return false
+	end
+	-- Seleccion = puntero de interfaz. NUNCA salta la validacion: M.load vuelve a comprobar los ids reales y el plan.
+	function M.select(id)
+		if not M.registry[id] then return false, "modulo no registrado" end
+		Core.Experience.refresh()
+		M.selected = id
+		if not M.active[id] then M.load(id) end -- incompatible/bloqueado: no carga nada y deja el estado indicado
+		emit()
+		return true, M.compat(id)
+	end
+	function M.current() -- seleccion del usuario; si no hay, el primer modulo que coincide con esta experiencia
+		if M.selected and M.registry[M.selected] then return M.selected end
+		for _, id in ipairs(M.order) do
+			local c = M.compat(id)
+			if c == "active" or c == "compatible" then return id end
+		end
+		return nil
+	end
+	function M.open(id) -- muestra la primera pestaña de un modulo cargado
+		local inst = M.active[id]
+		local key = inst and inst.tabs[1]
+		if key and pages[key] then showTab(key) return true end
+		return false
+	end
+	function M.onChange(fn) -- devuelve la funcion para dejar de observar
+		table.insert(listeners, fn)
+		return function()
+			local i = table.find(listeners, fn)
+			if i then table.remove(listeners, i) end
+		end
+	end
+
+	if Config.ExposeCore then env.BrawlEmpire = Core end -- permite cargar modulos desde archivos externos
+	gui.Destroying:Connect(function()
+		Core.closed = true
+		for _, id in ipairs(M.order) do pcall(M.unload, id) end
+		if env.BrawlEmpire == Core then env.BrawlEmpire = nil end
+	end)
+end
+-- <CORE:END>
+
+-- 16. GAME SELECTOR (Fase 3) - panel del Core, independiente de cualquier juego
+-- Solo MUESTRA y selecciona: el registro y la validacion viven en Core.Modules (select/compat/load). Elegir un juego en la
+-- lista nunca habilita sus funciones en otra experiencia: Core.Modules.load vuelve a comparar los GameId/PlaceId reales.
+-- Todos los textos salen de Core.T (Core.Localization). Se redibuja solo cuando Core.Modules avisa de un cambio.
+-- <SELECTOR:BEGIN>
+do
+	local M, T = Core.Modules, Core.T
+	local page = addTab("Games", "games")
+	tabButtons.Games.LayoutOrder = tabButtons.Home.LayoutOrder + 1 -- justo despues de Home
+	local grow = { AutomaticSize = Enum.AutomaticSize.Y }
+	local function holder(sec) -- contenedor que se vacia y se vuelve a llenar sin tocar la cabecera de la seccion
+		local h = box(sec, UDim2.new(1, 0, 0, 0), nil, nil, grow)
+		list(h, 7)
+		return h
+	end
+	local listBox = holder((section(page.left, T("sel.title"), "games")))
+	local expBox = holder((section(page.right, T("exp.title"), "globe")))
+	local detBox = holder((section(page.right, T("detail.title"), "info")))
+
+	local function clear(h) for _, c in ipairs(h:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end end
+	local function stateColor(s) -- colores de estado: acento del tema para "compatible", fijos para el resto
+		return s == "active" and C.Green or s == "compatible" and C.Accent or s == "locked" and C.Yellow or C.Red
+	end
+	local function ids(l) return #l == 0 and "-" or (#l == 1 and tostring(l[1]) or (tostring(l[1]) .. " +" .. (#l - 1))) end
+	local function card(parent, ic, color, title, body) -- tarjeta de aviso: icono + titulo + texto
+		local c = box(parent, UDim2.new(1, 0, 0, 0), nil, C.Card, { AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 0.3 })
+		round(c) line(c, color).Transparency = 0.35 pad(c, 10) list(c, 6)
+		local head = box(c, UDim2.new(1, 0, 0, 20))
+		icon(head, ic, 16, UDim2.fromOffset(0, 2), color)
+		label(head, title, 12, UDim2.new(1, -24, 1, 0), UDim2.fromOffset(24, 0), nil, true)
+		local text = label(c, body, 10, UDim2.new(1, 0, 0, 0), nil, C.Muted)
+		text.AutomaticSize, text.TextWrapped, text.TextTruncate, text.TextYAlignment = Enum.AutomaticSize.Y, true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
+	end
+
+	local function renderList()
+		clear(listBox)
+		local items, cur = M.info(), M.current()
+		if #items == 0 then row(listBox, T("sel.empty"), T("sel.empty.hint"), 46, "info") return end
+		for _, it in ipairs(items) do
+			local r = row(listBox, it.Name, T("sel.row", it.Version, ids(it.GameIds)), 46, it.Icon)
+			local st = label(r, T("status." .. it.Compat), 9, UDim2.fromOffset(92, 18), UDim2.new(1, -100, 0, 5), stateColor(it.Compat), true)
+			st.TextXAlignment = Enum.TextXAlignment.Right
+			if it.Id == cur then -- juego seleccionado: borde de acento + marca
+				local stroke = r:FindFirstChildOfClass("UIStroke")
+				stroke.Color, stroke.Transparency, r.BackgroundTransparency = C.Accent, 0.1, 0.15
+				icon(r, "check", 14, UDim2.new(1, -22, 0, 26), C.Accent)
+			end
+			local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), AutoButtonColor = false }, r)
+			hit.Activated:Connect(function()
+				local ok, state = M.select(it.Id)
+				if ok then notify(it.Name, T("notify." .. state), state == "error" and "Error" or (state == "active" and "Success" or "Warning")) end
+			end)
+		end
+	end
+
+	local function renderExperience()
+		clear(expBox)
+		local e = Core.Experience
+		info(expBox, T("exp.name"), e.Name or T("exp.unknown"), "globe")
+		info(expBox, "GameId", tostring(e.GameId), "terminal")
+		info(expBox, "PlaceId", tostring(e.PlaceId), "terminal")
+		if not M.supported() then -- ningun modulo registrado coincide con esta experiencia
+			card(expBox, "warning", C.Yellow, T("unsupp.title"), T("unsupp.body"))
+			action(expBox, T("unsupp.copy.name"), T("unsupp.copy"), function()
+				local text = "GameId=" .. e.GameId .. " PlaceId=" .. e.PlaceId
+				if setclipboard then setclipboard(text) notify(T("unsupp.copy.name"), T("unsupp.copied"), "Success") else notify(T("unsupp.copy.name"), text) end
+			end, { rowIcon = "copy", icon = "copy", width = 100 })
+		end
+	end
+
+	local function renderDetail()
+		clear(detBox)
+		local it = M.describe(M.current() or "")
+		if not it then row(detBox, T("detail.none"), nil, 40, "info") return end
+		info(detBox, T("detail.name"), it.Name, it.Icon)
+		info(detBox, T("detail.version"), it.Version, "badge")
+		info(detBox, T("detail.plan"), T("tier." .. it.Tier), "crown")
+		info(detBox, "GameId", ids(it.GameIds), "terminal")
+		info(detBox, "PlaceId", ids(it.PlaceIds), "terminal")
+		info(detBox, T("detail.status"), T("status." .. it.Compat), "shield").TextColor3 = stateColor(it.Compat)
+		if it.Compat == "incompatible" then
+			info(detBox, T("detail.current"), tostring(game.PlaceId), "terminal")
+			card(detBox, "error", C.Red, T("detail.incompat.title"), T("detail.incompat.body"))
+		elseif it.Compat == "locked" then
+			card(detBox, "crown", C.Yellow, T("detail.locked.title"), T("detail.locked.body"))
+		elseif it.Compat == "error" then
+			card(detBox, "error", C.Red, T("detail.error.title"), T("detail.error.body"))
+			action(detBox, T("act.load.name"), T("act.retry"), function() M.load(it.Id) end, { rowIcon = "refresh", icon = "refresh", width = 110 })
+		elseif it.Compat == "compatible" then
+			action(detBox, T("act.load.name"), T("act.load"), function() M.select(it.Id) end, { rowIcon = "rocket", icon = "rocket", width = 100 })
+		elseif it.Compat == "active" then
+			action(detBox, T("act.open.name"), T("act.open"), function() M.open(it.Id) end, { rowIcon = "rocket", icon = "rocket", width = 100 })
+			action(detBox, T("act.load.name"), T("act.unload"), function() M.unload(it.Id) notify(it.Name, T("notify.unloaded"), "Info") end,
+				{ rowIcon = "x", icon = "x", width = 110 })
+		end
+	end
+
+	local queued = false
+	local function render()
+		renderList() renderExperience() renderDetail()
+		M.pruneSearch() -- las filas recreadas dejan de estar en el buscador
+	end
+	local function refresh() -- varios avisos seguidos se agrupan en un solo redibujado
+		if queued or Core.closed then return end
+		queued = true
+		task.defer(function()
+			queued = false
+			if not Core.closed then render() end
+		end)
+	end
+	M.onChange(refresh)
+	render()
+
+	task.spawn(function() -- nombre real de la experiencia (si Roblox no lo da, se queda "Desconocido")
+		local ok, data = pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId) end)
+		if ok and type(data) == "table" and type(data.Name) == "string" and not Core.closed then
+			Core.Experience.Name = data.Name
+			refresh()
+		end
+	end)
+end
+-- <SELECTOR:END>
+
 -- LIVE STATS
 local frames, last, start = 0, os.clock(), os.clock()
 local function paint(t, text, color)
@@ -908,6 +1393,7 @@ if gui.AbsoluteSize.X == 0 then gui:GetPropertyChangedSignal("AbsoluteSize"):Wai
 relayout()
 applyTheme(Settings.Theme)
 showTab("Home")
+Core.Modules.boot() -- carga los modulos registrados que coincidan con esta experiencia
 main.Size = UDim2.fromOffset(fullSize.X.Offset * 0.85, fullSize.Y.Offset * 0.85)
 tween(main, { Size = fullSize }, 0.3)
 notify("Brawl Empire", "Interfaz cargada", "Success")
