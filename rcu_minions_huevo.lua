@@ -1,10 +1,11 @@
 --[[
-    RCU Minions v13
+    RCU Minions v14
     Recolectar + huevo con vigilante + premios + autoclick + Anti-AFK
     + mercado, aventuras, barriles y evolución. No toca "Pick Up".
     v11: plantar minions solo (pestaña Plantar) + diagnóstico de materiales.
     v12: recoger minions puestos (pickUpMinion, con confirmación) + prioridad de tipos.
     v13: diagnósticos: captura de argumentos de "Pick Up" + lista de huevos por precio.
+    v14: recoger TODO con reintentos e informe + rotación por todos los huevos.
     Usa los controladores del propio juego (huevo, clic, datos).
     Con "Iniciar solo al entrar" puede ir en la carpeta autoexec de Delta.
 ]]
@@ -1897,6 +1898,273 @@ function D13.diagHuevos()
     D13.buscando = false
 end
 
+-------------------------------------------------------------------
+-- v14: RECOGER TODO + AUTO TODOS LOS HUEVOS
+-- Todo dentro de la tabla V14 (el script ya tiene muchos locals).
+-------------------------------------------------------------------
+local V14 = {
+    recogiendo = false, confirma = 0, estadoR = "",
+    huevos = false, gen = 0, estadoH = "", segundos = 30,
+    puntos = {}, excluidos = {}, abiertos = {},
+    ARCHIVO = "rcu_todos_huevos_" .. tostring(game.PlaceId) .. ".json",
+}
+
+-- RECOGER TODO ----------------------------------------------------
+function V14.puesto(id)
+    local p = misDatos().minionVillagePlaced
+    return p ~= nil and p[id] ~= nil
+end
+
+function V14.recogerTodo()
+    if plantando then V14.estadoR = "Hay otra tanda en curso" return end
+    plantar = false -- si no, volvería a plantar lo recogido
+    plantando, V14.recogiendo = true, true
+    local errores, hechos, inicial = {}, 0, 0
+    local ok, err = pcall(function()
+        inicial = contarPuestos(misDatos())
+        local pausa, seguidos = PAUSA_PLANTAR, 0
+        for pasada = 1, 5 do
+            local lista = listaRecoger(misDatos(), math.huge)
+            if #lista == 0 then return end
+            local antes = hechos
+            for i, e in ipairs(lista) do
+                if not (corriendo and V14.recogiendo) then return end
+                local okP, okS, extra = pcall(servicio, "MinionVillageService",
+                    "pickUpMinion", e.id)
+                task.wait(pausa)
+                -- éxito: el servidor dice true o el minion ya no está
+                if (okP and okS == true) or not V14.puesto(e.id) then
+                    hechos, seguidos = hechos + 1, 0
+                    pausa = math.max(PAUSA_PLANTAR, pausa - 0.1)
+                else
+                    seguidos = seguidos + 1
+                    pausa = math.min(3, pausa + 0.4) -- por si va muy rápido
+                    local msg = okP and (tostring(okS) .. ": " .. tostring(extra))
+                        or tostring(okS)
+                    errores[msg] = (errores[msg] or 0) + 1
+                    if seguidos >= 30 then return end
+                end
+                V14.estadoR = "P" .. pasada .. " " .. i .. "/" .. #lista
+                pintar()
+            end
+            if hechos == antes then return end -- pasada sin avance
+            task.wait(2)
+        end
+    end)
+    plantando, V14.recogiendo = false, false
+    local quedan = "?"
+    pcall(function() quedan = contarPuestos(misDatos()) end)
+    local L = { string.format("RECOGER TODO: habia=%d recogidos=%d quedan=%s",
+        inicial, hechos, tostring(quedan)) }
+    for msg, n in pairs(errores) do L[#L + 1] = n .. "x " .. msg end
+    if not ok then L[#L + 1] = "ERROR: " .. tostring(err) end
+    V14.estadoR = "Listo " .. hechos .. ", quedan " .. tostring(quedan)
+    resumenPlan = V14.estadoR .. " (informe copiado)"
+    D13.salida(L)
+    pintar()
+end
+
+function V14.tocarRecoger()
+    if V14.recogiendo then V14.recogiendo = false return end
+    if os.clock() < V14.confirma then
+        V14.confirma = 0
+        task.spawn(V14.recogerTodo)
+    else
+        V14.confirma = os.clock() + 8
+        task.delay(8.2, pintar)
+    end
+end
+
+-- TODOS LOS HUEVOS ------------------------------------------------
+function V14.guardar()
+    if not writefile then return end
+    pcall(function()
+        writefile(V14.ARCHIVO, HttpService:JSONEncode({
+            puntos = V14.puntos, excluidos = V14.excluidos,
+            segundos = V14.segundos }))
+    end)
+end
+
+pcall(function()
+    if isfile and isfile(V14.ARCHIVO) then
+        local d = HttpService:JSONDecode(readfile(V14.ARCHIVO))
+        V14.puntos = d.puntos or {}
+        V14.excluidos = d.excluidos or {}
+        V14.segundos = tonumber(d.segundos) or 30
+    end
+end)
+
+-- Solo se ven los huevos cargados: se van memorizando al recorrer el mapa
+function V14.escanear()
+    for _, o in ipairs(CollectionService:GetTagged("Egg")) do
+        local p = D13.posDe(o)
+        if p and o:IsDescendantOf(workspace) then
+            local k = math.floor(p.X / 4) .. "," .. math.floor(p.Y / 4)
+                .. "," .. math.floor(p.Z / 4)
+            V14.puntos[k] = { p.X, p.Y, p.Z }
+        end
+    end
+    V14.guardar()
+end
+
+function V14.teleport(pos)
+    local _, raiz = personaje()
+    if not raiz then return false end
+    raiz.Anchored = true
+    pcall(function() jugador:RequestStreamAroundAsync(pos, 5) end)
+    pcall(function() raiz.CFrame = CFrame.new(pos) end)
+    task.wait(1.5)
+    raiz.Anchored = false
+    task.wait(1)
+    return true
+end
+
+function V14.actual()
+    local E = delJuego("EggController")
+    local ok, n = pcall(function() return E:getCurrentEgg() end)
+    return (ok and type(n) == "string") and n or ""
+end
+
+-- Va junto al huevo, probando varios lados hasta que el juego lo detecte
+function V14.acercar(p, sigueH)
+    for _, d in ipairs({ Vector3.new(0, 3, 6), Vector3.new(0, 3, -6),
+        Vector3.new(6, 3, 0), Vector3.new(-6, 3, 0) }) do
+        if not sigueH() then return "" end
+        if not V14.teleport(p + d) then return "" end
+        local n = V14.actual()
+        if n ~= "" then return n end
+    end
+    return ""
+end
+
+function V14.cicloHuevos(mia)
+    local function sigueH()
+        return corriendo and V14.huevos and V14.gen == mia and not recolectando
+    end
+    local E = delJuego("EggController")
+    if not E then V14.huevos = false return end
+    local _, raiz = personaje()
+    local origen = raiz and raiz.Position
+    local vuelta, motivo = 0, nil
+    while sigueH() do
+        vuelta = vuelta + 1
+        V14.escanear()
+        local lista = {}
+        for _, d in pairs(V14.puntos) do lista[#lista + 1] = aVector(d) end
+        if #lista == 0 then motivo = "No veo huevos: acércate a uno" break end
+        table.sort(lista, function(a, b)
+            if a.X ~= b.X then return a.X < b.X end
+            return a.Z < b.Z
+        end)
+        local visitados, abiertosVuelta = {}, 0
+        for i, p in ipairs(lista) do
+            if not sigueH() then break end
+            V14.estadoH = "V" .. vuelta .. " " .. i .. "/" .. #lista
+            pintar()
+            -- los huevos suelen estar pegados: volver al punto de inicio
+            -- (lejos de huevos) para que se apague el Automático anterior
+            if autoAbriendo() and origen then V14.teleport(origen) end
+            local t = 0
+            while autoAbriendo() and t < 8 do task.wait(1) t = t + 1 end
+            if autoAbriendo() then
+                motivo = "Auto no se apaga: inicia lejos de huevos o manda diagnóstico"
+                break
+            end
+            local nombre = V14.acercar(p, sigueH)
+            if nombre ~= "" and not visitados[nombre]
+                and not V14.excluidos[nombre] then
+                visitados[nombre] = true
+                task.spawn(function() -- openEgg no termina mientras abre
+                    local okO, err = pcall(function() E:openEgg(2, true) end)
+                    if not okO then warn("[Minions] openEgg: " .. tostring(err)) end
+                end)
+                task.wait(3)
+                if autoAbriendo() then
+                    abiertosVuelta = abiertosVuelta + 1
+                    V14.abiertos[nombre] = "abre"
+                    for s = V14.segundos, 1, -1 do
+                        if not (sigueH() and autoAbriendo()) then break end
+                        V14.estadoH = nombre .. " " .. s .. "s"
+                        pintar()
+                        task.wait(1)
+                    end
+                else
+                    V14.abiertos[nombre] = "no abre (clics/zona/otra moneda)"
+                end
+            end
+            V14.escanear() -- al moverse cargan huevos nuevos
+        end
+        if motivo then break end
+        if sigueH() and abiertosVuelta == 0 then
+            motivo = "Ningún huevo abrió en la vuelta"
+            break
+        end
+        task.wait(1)
+    end
+    if V14.gen == mia then
+        V14.huevos = false
+        -- volver al inicio (alejarse apaga el Automático)
+        if origen and corriendo and not recolectando then V14.teleport(origen) end
+        V14.estadoH = motivo or "Detenido"
+        if motivo then warn("[Minions] Huevos: " .. motivo) end
+        pintar()
+    end
+end
+
+function V14.alternarHuevos()
+    if V14.huevos then V14.huevos = false return end
+    if recolectando then alternarRecoleccion() end
+    V14.huevos = true
+    V14.gen = V14.gen + 1
+    task.spawn(V14.cicloHuevos, V14.gen)
+end
+
+function V14.excluirActual()
+    local n = V14.actual()
+    if n == "" then V14.estadoH = "Ponte junto a un huevo" return end
+    V14.excluidos[n] = (not V14.excluidos[n]) or nil
+    V14.guardar()
+    V14.estadoH = n .. (V14.excluidos[n] and ": excluido" or ": incluido")
+end
+
+-- Solo lee: qué funciones y remotos de huevos existen de verdad
+function V14.diagnostico()
+    local L = { "DIAGNOSTICO v14" }
+    local ok, err = pcall(function()
+        local E, vistos, t = delJuego("EggController"), {}, nil
+        t = E
+        while type(t) == "table" do
+            for k, v in pairs(t) do
+                if not vistos[k] then
+                    vistos[k] = true
+                    L[#L + 1] = "EggController." .. tostring(k) .. " "
+                        .. (type(v) == "function" and ("fn params=" .. D13.aridad(v))
+                            or D13.corto(D13.volcar(v, 2), 100))
+                end
+            end
+            local mt = getmetatable(t)
+            t = type(mt) == "table" and mt.__index or nil
+        end
+        for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
+            if o:IsA("RemoteFunction") or o:IsA("RemoteEvent") then
+                local ruta = o:GetFullName()
+                local bajo = ruta:lower()
+                if bajo:find("egg", 1, true) or bajo:find("hatch", 1, true) then
+                    L[#L + 1] = o.ClassName .. " " .. ruta
+                end
+            end
+        end
+        for n, r in pairs(V14.abiertos) do L[#L + 1] = n .. " -> " .. r end
+        local c = 0
+        for _ in pairs(V14.puntos) do c = c + 1 end
+        L[#L + 1] = "Posiciones de huevos memorizadas: " .. c
+    end)
+    if not ok then L[#L + 1] = "ERROR: " .. tostring(err) end
+    D13.salida(L)
+    V14.estadoH = "Diagnóstico copiado"
+    pintar()
+end
+
 -- Bucles: cada tarea corre sola y un error no detiene las otras
 local function cadaTanto(segundos, activa, tarea, nombre)
     task.spawn(function()
@@ -2270,6 +2538,18 @@ end, function() return vigilante end, function() vigilante = not vigilante end)
 boton(pHuevo, "Probar Auto del huevo", function()
     task.spawn(activarHuevo)
 end)
+interruptor(pHuevo, "TODOS los huevos",
+    function() return V14.huevos end, V14.alternarHuevos)
+local estadoTodos = fila(pHuevo, "TextLabel")
+table.insert(refrescos, function()
+    estadoTodos.Text = V14.estadoH ~= "" and V14.estadoH or "Huevos: apagado"
+end)
+boton(pHuevo, function() return "Seg. por huevo: " .. V14.segundos end, function()
+    V14.segundos = siguienteValor({ 10, 30, 60, 180 }, V14.segundos)
+    V14.guardar()
+end)
+boton(pHuevo, "Excluir/incluir este huevo", V14.excluirActual)
+boton(pHuevo, "Diagnóstico v14", function() task.spawn(V14.diagnostico) end)
 boton(pHuevo, "Borrar huevo y camino", function()
     if recolectando then alternarRecoleccion() end
     camino, huevo, nombreHuevo = {}, nil, nil
@@ -2386,125 +2666,4 @@ boton(pPlantar, function() return "Recoger: tier <= " .. tierRecoger end,
         tierRecoger = siguienteValor({ 1, 2, 3 }, tierRecoger)
         confirmaHasta = 0
     end)
-boton(pPlantar, function() return "Recoger máx: " .. limiteRecoger end,
-    function()
-        limiteRecoger = siguienteValor({ 10, 50, 100, 500 }, limiteRecoger)
-        confirmaHasta = 0
-    end)
-boton(pPlantar, "Recoger 1 (prueba)", function()
-    task.spawn(function() recogerTanda(1) end)
-end)
-boton(pPlantar, "Recoger tanda (confirmar)", pedirRecoger)
-boton(pPlantar, "Ver 1 minion puesto (JSON)", function()
-    task.spawn(D13.verPuesto)
-end)
 boton(pPlantar, function()
-    return D13.captura and "Capturando..." or "Capturar Pick Up (25 s)"
-end, function()
-    task.spawn(D13.capturarPickUp, 25)
-end)
-
--- AVISOS
-local pAvisos = pagina("Avisos", 6)
-local caja = fila(pAvisos, "TextBox")
-caja.ClearTextOnFocus = false
-caja.Text = ""
-local function textoCaja()
-    -- nunca muestra el enlace guardado, por si compartes capturas
-    caja.PlaceholderText = webhookValido(webhook)
-        and "Webhook guardado" or "Pega aquí el webhook"
-end
-table.insert(refrescos, textoCaja)
-conectar(caja.FocusLost, function()
-    local url = caja.Text:gsub("%s", "")
-    caja.Text = ""
-    if url == "" then return end
-    if webhookValido(url) then
-        webhook = url
-        if writefile then pcall(writefile, ARCHIVO_WEBHOOK, url) end
-    else
-        warn("[Minions] Eso no es un webhook de Discord")
-    end
-    pintar()
-end)
-interruptor(pAvisos, "Avisos Discord", function() return avisosDiscord end,
-    function() avisosDiscord = not avisosDiscord end)
-boton(pAvisos, "Enviar prueba", function()
-    avisar("Prueba correcta. " .. resumen(), true)
-end)
-boton(pAvisos, "Borrar webhook", function()
-    webhook = ""
-    if writefile then pcall(writefile, ARCHIVO_WEBHOOK, "") end
-end)
-
--- AJUSTES
-local ajustes = pagina("Ajustes", 7)
-interruptor(ajustes, "Anti-AFK",
-    function() return antiAFK end, function() antiAFK = not antiAFK end)
-interruptor(ajustes, "Iniciar al entrar", function() return autoInicio end,
-    function() autoInicio = not autoInicio end)
-interruptor(ajustes, "Modo ahorro", function() return ahorro end, function()
-    ahorro = not ahorro
-    aplicarAhorro()
-end)
-local hoja = fila(ajustes, "TextLabel")
-hoja.Size = UDim2.new(1, -6, 0, 50)
-table.insert(refrescos, function() hoja.Text = resumen() end)
-
-local function detener()
-    corriendo = false
-    if ahorro then
-        ahorro = false
-        aplicarAhorro()
-    end
-    if recolectando then
-        recolectando = false
-        frenar()
-    end
-    for _, c in ipairs(conexiones) do
-        pcall(function() c:Disconnect() end)
-    end
-    pcall(function() gui:Destroy() end)
-    entorno.RCU_Detener = nil
-end
-entorno.RCU_Detener = detener
-boton(ajustes, "Cerrar script", detener)
-
-cargar()
-cargarHuevo()
-obtenerControlador()
-cargarAjustes()
-mostrar("Granja")
-pintar()
-
-local okGui = pcall(function()
-    gui.Parent = (gethui and gethui()) or jugador:WaitForChild("PlayerGui")
-end)
-if not okGui then
-    gui.Parent = jugador:WaitForChild("PlayerGui")
-end
-
-print("[Minions] v13 cargado. Esquinas guardadas: " .. #esquinas)
-
--- ARRANQUE AUTOMÁTICO: 15 s de margen para cancelarlo
-if autoInicio then
-    if #esquinas < 4 or not huevo then
-        warn("[Minions] Auto-inicio: faltan esquinas o huevo")
-    else
-        task.spawn(function()
-            for s = 15, 1, -1 do
-                if not (corriendo and autoInicio) or recolectando then
-                    aviso = "Detenido"
-                    pintar()
-                    return
-                end
-                aviso = "Auto-inicio en " .. s .. " s"
-                pintar()
-                task.wait(1)
-            end
-            volverALaZona()
-            if corriendo and not recolectando then alternarRecoleccion() end
-            pintar()
-        end)
-    end
-end
