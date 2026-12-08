@@ -145,7 +145,7 @@ local Accents = {
 }
 
 -- 4. SETTINGS (archivo si existe writefile; si no, solo la sesión)
-local Settings = { Theme = "DefaultDark", Notify = true, PillX = 0.5, PillY = 0.1, Modules = {} } -- Modules[Id] = ajustes de cada modulo de juego
+local Settings = { Theme = "DefaultDark", Language = "es", Notify = true, PillX = 0.5, PillY = 0.1, Modules = {} } -- Modules[Id] = ajustes de cada modulo de juego
 pcall(function()
 	local raw = (isfile and isfile(Config.File) and readfile(Config.File)) or player:GetAttribute("BrawlEmpire")
 	if raw then
@@ -159,6 +159,228 @@ local function save()
 	player:SetAttribute("BrawlEmpire", raw)
 	if writefile then pcall(writefile, Config.File, raw) end
 end
+
+-- 4b. LOCALIZATION (Fase 5) - UN SOLO SITIO para todos los textos visibles. Los helpers de UI (label, button, row, section...)
+-- aceptan una CLAVE (p. ej. "home.player") en lugar de texto: la traducen y se actualizan solos al cambiar de idioma.
+-- Una cadena es clave si contiene un punto y esta registrada en algun idioma; cualquier otro texto se muestra tal cual.
+-- Añadir un idioma = Core.Localization.addLanguage(id, nombre, tabla). Los mensajes de consola (warn) son para desarrolladores y no se traducen.
+-- <LANG:BEGIN>
+local Loc = { Default = "es", Current = "es", Order = { "es", "en" }, Names = { es = "Español", en = "English" }, Languages = { es = {}, en = {} } }
+Loc.bound, Loc.listeners = setmetatable({}, { __mode = "k" }), {} -- Loc.bound[objeto][propiedad] = { key, args }
+
+function Loc.isKey(s) -- ¿es una clave registrada? (rapido: la mayoria de textos no tienen punto)
+	if type(s) ~= "string" or not s:find(".", 1, true) then return false end
+	for _, id in ipairs(Loc.Order) do
+		if Loc.Languages[id][s] ~= nil then return true end
+	end
+	return false
+end
+function Loc.T(key, ...) -- idioma actual -> español -> cualquier idioma que la tenga -> la propia clave
+	if type(key) ~= "string" then return tostring(key) end
+	local text = Loc.Languages[Loc.Current][key] or Loc.Languages[Loc.Default][key]
+	if text == nil then
+		for _, id in ipairs(Loc.Order) do text = text or Loc.Languages[id][key] end
+	end
+	text = text or key
+	if select("#", ...) > 0 then
+		local ok, out = pcall(string.format, text, ...)
+		return ok and out or text
+	end
+	return text
+end
+function Loc.track(obj, prop, key, ...) -- registra obj[prop] para que siga al idioma (solo si key es una clave)
+	local props = Loc.bound[obj]
+	if not Loc.isKey(key) then
+		if props then props[prop] = nil end
+		return
+	end
+	if not props then props = {} Loc.bound[obj] = props end
+	props[prop] = { key = key, args = table.pack(...) }
+end
+function Loc.bind(obj, key, ...) -- pone obj.Text = T(key) y lo mantiene traducido; con un texto normal solo lo escribe
+	obj.Text = Loc.T(key, ...)
+	Loc.track(obj, "Text", key, ...)
+	return obj
+end
+function Loc.refresh() -- reescribe todos los textos registrados (los objetos destruidos se olvidan)
+	for obj, props in pairs(Loc.bound) do
+		if obj.Parent == nil then
+			Loc.bound[obj] = nil
+		else
+			for prop, b in pairs(props) do
+				pcall(function() obj[prop] = Loc.T(b.key, table.unpack(b.args, 1, b.args.n)) end)
+			end
+		end
+	end
+end
+function Loc.add(lang, dict, prefix) -- añade textos SIN reemplazar los existentes; con prefix solo admite claves que empiecen por el
+	if type(lang) ~= "string" or not Loc.Languages[lang] then return false, "idioma no registrado: " .. tostring(lang) end
+	if type(dict) ~= "table" then return false, "los textos deben ser una tabla" end
+	local added, rejected = 0, {}
+	for key, text in pairs(dict) do
+		if type(key) ~= "string" or type(text) ~= "string" or not key:find(".", 1, true) or (prefix and key:sub(1, #prefix) ~= prefix) then
+			table.insert(rejected, tostring(key))
+		elseif Loc.Languages[lang][key] == nil then
+			Loc.Languages[lang][key] = text
+			added = added + 1
+		end
+	end
+	return added, rejected
+end
+function Loc.onChange(fn) -- fn(idioma); devuelve la funcion para dejar de observar
+	table.insert(Loc.listeners, fn)
+	return function()
+		local i = table.find(Loc.listeners, fn)
+		if i then table.remove(Loc.listeners, i) end
+	end
+end
+function Loc.set(lang) -- cambia el idioma al instante y lo guarda en Settings.Language
+	if type(lang) ~= "string" or not Loc.Languages[lang] then return false, "idioma no disponible: " .. tostring(lang) end
+	if lang == Loc.Current then return true end
+	Loc.Current, Settings.Language = lang, lang
+	Loc.refresh()
+	for _, fn in ipairs(Loc.listeners) do
+		local ok, err = pcall(fn, lang)
+		if not ok then warn("BrawlEmpire: error al cambiar de idioma:", err) end
+	end
+	save()
+	return true
+end
+function Loc.addLanguage(id, name, dict) -- idioma nuevo (o textos extra de uno existente)
+	if type(id) ~= "string" or #id > 10 or not id:match("^[a-z][a-z%-]*$") then return false, "id de idioma invalido (minusculas y -; max. 10)" end
+	if type(name) ~= "string" or name == "" then return false, "el nombre del idioma es obligatorio" end
+	if not Loc.Languages[id] then
+		Loc.Languages[id], Loc.Names[id] = {}, name
+		table.insert(Loc.Order, id)
+	end
+	local added, rejected = Loc.add(id, dict or {})
+	if Settings.Language == id and Loc.Current ~= id then Loc.set(id) end -- el idioma guardado llego despues (p. ej. desde un modulo)
+	return added, rejected
+end
+function Loc.list() -- { { id, name } } en orden
+	local out = {}
+	for _, id in ipairs(Loc.Order) do table.insert(out, { id = id, name = Loc.Names[id] }) end
+	return out
+end
+
+Loc.add("es", {
+	["common.close"] = "Cerrar", ["common.apply"] = "Aplicar", ["common.open"] = "Abrir", ["common.copy"] = "Copiar", ["common.copied"] = "Copiado",
+	["common.test"] = "Probar", ["common.on"] = "Activado", ["common.off"] = "Desactivado", ["common.na"] = "N/D", ["common.unknown"] = "Desconocido",
+	["ui.choose"] = "Elegir", ["ui.search"] = "Buscar función...",
+	["tab.home"] = "Inicio", ["tab.games"] = "Juegos", ["tab.farm"] = "Granja", ["tab.subfarm"] = "Sub Granja", ["tab.sea"] = "Mar / ESP",
+	["tab.player"] = "Jugador", ["tab.dungeon"] = "Mazmorra", ["tab.trials"] = "Pruebas", ["tab.shop"] = "Tienda", ["tab.misc"] = "Ajustes",
+	["tab.features"] = "Funciones", ["tab.features.none"] = "Sin añadir",
+	["home.slogan"] = "HUB DE NUEVA GENERACIÓN  %s", ["home.welcome"] = "Bienvenido de nuevo,",
+	["home.player"] = "Información del jugador", ["home.username"] = "Usuario", ["home.playtime"] = "Tiempo de juego",
+	["home.state"] = "Estado", ["home.state.ready"] = "Listo",
+	["home.credits"] = "Créditos", ["home.link.discord"] = "Unirse al servidor", ["home.link.tiktok"] = "Seguir",
+	["home.link.unset"] = "Configura el enlace en Config.Links", ["home.link.copied"] = "Enlace copiado", ["home.dev"] = "Desarrollado por %s",
+	["home.system"] = "Resumen del sistema", ["home.players"] = "Jugadores  %s / %s", ["home.players.na"] = "Jugadores  N/D",
+	["home.region"] = "Región", ["home.region.cap"] = "tu región", ["home.executor"] = "Ejecutor",
+	["home.quick"] = "Ajustes rápidos", ["quick.perf"] = "Modo rendimiento", ["quick.perf.desc"] = "Desactiva las sombras globales",
+	["quick.notify"] = "Notificaciones", ["quick.notify.desc"] = "Avisos emergentes", ["quick.themes"] = "Temas de interfaz",
+	["perf.excellent"] = "EXCELENTE", ["perf.good"] = "BUENO", ["perf.fair"] = "REGULAR", ["perf.poor"] = "BAJO",
+	["themes.title"] = "TEMAS DE INTERFAZ", ["themes.applied"] = "Tema aplicado", ["themes.imgfail"] = "Imagen no cargó",
+	["img.err.nocustom"] = "Sin getcustomasset", ["img.err.download"] = "Falló la descarga", ["img.err.http"] = "Falló la descarga (código %s)",
+	["img.err.notimage"] = "El link no dio una imagen", ["img.err.write"] = "Falló writefile", ["img.err.asset"] = "Falló getcustomasset",
+	["demo.general"] = "Ajustes generales", ["demo.enable"] = "Activar función", ["demo.enable.desc"] = "Interruptor de demostración",
+	["demo.mode"] = "Modo", ["demo.mode.a"] = "Modo A", ["demo.mode.b"] = "Modo B", ["demo.mode.c"] = "Modo C", ["demo.selected"] = "Seleccionado",
+	["demo.config"] = "Configuración", ["demo.intensity"] = "Intensidad",
+	["demo.player.settings"] = "Ajustes del jugador", ["demo.example"] = "Opción de ejemplo", ["demo.example.desc"] = "Personaliza tu experiencia",
+	["demo.custom"] = "Personalización", ["demo.value"] = "Valor",
+	["demo.dungeon.settings"] = "Ajustes de mazmorra", ["demo.difficulty"] = "Dificultad", ["demo.diff.easy"] = "Fácil", ["demo.diff.normal"] = "Normal",
+	["demo.diff.hard"] = "Difícil", ["demo.actions"] = "Acciones", ["demo.demo"] = "Demo", ["demo.run"] = "Ejecutar", ["demo.executed"] = "Acción de demostración ejecutada",
+	["settings.misc"] = "Varios", ["settings.text"] = "Texto", ["settings.text.ph"] = "Escribe un texto...", ["settings.text.received"] = "Texto recibido",
+	["settings.notify"] = "Notificaciones", ["settings.notify.test"] = "Notificación de prueba",
+	["settings.language"] = "Idioma", ["settings.language.row"] = "Idioma de la interfaz", ["settings.language.desc"] = "Se guarda y se aplica al instante",
+	["settings.language.changed"] = "Idioma cambiado", ["settings.language.pick"] = "Elegir idioma",
+	["lang.es"] = "Español", ["lang.en"] = "Inglés",
+	["notify.kind.success"] = "Éxito", ["notify.kind.warning"] = "Aviso", ["notify.kind.error"] = "Error", ["notify.kind.info"] = "Información",
+	["pill.active"] = "Activa", ["notify.loaded"] = "Interfaz cargada",
+	["day.0"] = "Domingo", ["day.1"] = "Lunes", ["day.2"] = "Martes", ["day.3"] = "Miércoles", ["day.4"] = "Jueves", ["day.5"] = "Viernes", ["day.6"] = "Sábado",
+	-- Core y Game Selector
+	["sel.title"] = "Selector de juegos", ["sel.empty"] = "Sin módulos registrados", ["sel.empty.hint"] = "Ejecuta un módulo después del hub",
+	["sel.row"] = "v%s · GameId %s",
+	["status.active"] = "ACTIVO", ["status.compatible"] = "COMPATIBLE", ["status.incompatible"] = "INCOMPATIBLE",
+	["status.locked"] = "BLOQUEADO", ["status.error"] = "ERROR",
+	["exp.title"] = "Experiencia actual", ["exp.name"] = "Nombre", ["exp.unknown"] = "Desconocido",
+	["unsupp.title"] = "Experiencia no compatible",
+	["unsupp.body"] = "Brawl Empire aún no tiene un módulo para esta experiencia. El resto del hub (ajustes, temas y notificaciones) sigue disponible.",
+	["unsupp.copy.name"] = "Identificadores", ["unsupp.copy"] = "Copiar", ["unsupp.copied"] = "IDs copiados",
+	["detail.title"] = "Juego seleccionado", ["detail.none"] = "Selecciona un juego de la lista",
+	["detail.name"] = "Nombre", ["detail.version"] = "Versión", ["detail.plan"] = "Plan", ["detail.status"] = "Estado", ["detail.current"] = "Tu PlaceId",
+	["detail.incompat.title"] = "Experiencia incompatible",
+	["detail.incompat.body"] = "Este módulo solo funciona en la experiencia para la que fue creado. Sus funciones están bloqueadas aquí, aunque lo selecciones.",
+	["detail.locked.title"] = "Módulo bloqueado",
+	["detail.locked.body"] = "Requiere Premium. El sistema de claves aún no está disponible, así que sus funciones siguen bloqueadas.",
+	["detail.error.title"] = "Error al cargar", ["detail.error.body"] = "El módulo falló al cargar (detalles en la consola F9).",
+	["act.open.name"] = "Pestañas del módulo", ["act.open"] = "Abrir", ["act.load.name"] = "Módulo", ["act.load"] = "Cargar",
+	["act.unload"] = "Descargar", ["act.retry"] = "Reintentar",
+	["notify.active"] = "Módulo listo", ["notify.incompatible"] = "Experiencia incompatible: funciones bloqueadas",
+	["notify.compatible"] = "Módulo compatible", ["notify.locked"] = "Requiere Premium", ["notify.error"] = "No se pudo cargar (ver consola)", ["notify.unloaded"] = "Módulo descargado",
+	["tier.free"] = "Free", ["tier.premium"] = "Premium",
+	["mod.loaded"] = "Módulo %s cargado", ["mod.error"] = "Error al cargar el módulo (ver consola)",
+})
+Loc.add("en", {
+	["common.close"] = "Close", ["common.apply"] = "Apply", ["common.open"] = "Open", ["common.copy"] = "Copy", ["common.copied"] = "Copied",
+	["common.test"] = "Test", ["common.on"] = "Enabled", ["common.off"] = "Disabled", ["common.na"] = "N/A", ["common.unknown"] = "Unknown",
+	["ui.choose"] = "Choose", ["ui.search"] = "Search feature...",
+	["tab.home"] = "Home", ["tab.games"] = "Games", ["tab.farm"] = "Farm", ["tab.subfarm"] = "Sub Farm", ["tab.sea"] = "Sea / ESP",
+	["tab.player"] = "Player", ["tab.dungeon"] = "Dungeon", ["tab.trials"] = "Trials", ["tab.shop"] = "Shop", ["tab.misc"] = "Settings",
+	["tab.features"] = "Features", ["tab.features.none"] = "None added yet",
+	["home.slogan"] = "NEXT GENERATION HUB  %s", ["home.welcome"] = "Welcome back,",
+	["home.player"] = "Player Info", ["home.username"] = "Username", ["home.playtime"] = "Playtime",
+	["home.state"] = "Status", ["home.state.ready"] = "Ready",
+	["home.credits"] = "Credits", ["home.link.discord"] = "Join Server", ["home.link.tiktok"] = "Follow",
+	["home.link.unset"] = "Set the link in Config.Links", ["home.link.copied"] = "Link copied", ["home.dev"] = "Developed by %s",
+	["home.system"] = "System Overview", ["home.players"] = "Players  %s / %s", ["home.players.na"] = "Players  N/A",
+	["home.region"] = "Region", ["home.region.cap"] = "your region", ["home.executor"] = "Executor",
+	["home.quick"] = "Quick Settings", ["quick.perf"] = "Performance Mode", ["quick.perf.desc"] = "Disables global shadows",
+	["quick.notify"] = "Notifications", ["quick.notify.desc"] = "Pop-up alerts", ["quick.themes"] = "Interface Themes",
+	["perf.excellent"] = "EXCELLENT", ["perf.good"] = "GOOD", ["perf.fair"] = "FAIR", ["perf.poor"] = "POOR",
+	["themes.title"] = "INTERFACE THEMES", ["themes.applied"] = "Theme applied", ["themes.imgfail"] = "Image failed to load",
+	["img.err.nocustom"] = "No getcustomasset", ["img.err.download"] = "Download failed", ["img.err.http"] = "Download failed (code %s)",
+	["img.err.notimage"] = "The link did not return an image", ["img.err.write"] = "writefile failed", ["img.err.asset"] = "getcustomasset failed",
+	["demo.general"] = "General Settings", ["demo.enable"] = "Enable Feature", ["demo.enable.desc"] = "Demonstration toggle",
+	["demo.mode"] = "Mode", ["demo.mode.a"] = "Mode A", ["demo.mode.b"] = "Mode B", ["demo.mode.c"] = "Mode C", ["demo.selected"] = "Selected",
+	["demo.config"] = "Configuration", ["demo.intensity"] = "Intensity",
+	["demo.player.settings"] = "Player Settings", ["demo.example"] = "Example Option", ["demo.example.desc"] = "Customize your experience",
+	["demo.custom"] = "Customization", ["demo.value"] = "Value",
+	["demo.dungeon.settings"] = "Dungeon Settings", ["demo.difficulty"] = "Difficulty", ["demo.diff.easy"] = "Easy", ["demo.diff.normal"] = "Normal",
+	["demo.diff.hard"] = "Hard", ["demo.actions"] = "Actions", ["demo.demo"] = "Demo", ["demo.run"] = "Run", ["demo.executed"] = "Demo action executed",
+	["settings.misc"] = "Miscellaneous", ["settings.text"] = "Text", ["settings.text.ph"] = "Enter text...", ["settings.text.received"] = "Input received",
+	["settings.notify"] = "Notifications", ["settings.notify.test"] = "Test notification",
+	["settings.language"] = "Language", ["settings.language.row"] = "Interface language", ["settings.language.desc"] = "Saved and applied instantly",
+	["settings.language.changed"] = "Language changed", ["settings.language.pick"] = "Select language",
+	["lang.es"] = "Spanish", ["lang.en"] = "English",
+	["notify.kind.success"] = "Success", ["notify.kind.warning"] = "Warning", ["notify.kind.error"] = "Error", ["notify.kind.info"] = "Info",
+	["pill.active"] = "Active", ["notify.loaded"] = "Interface loaded",
+	["day.0"] = "Sunday", ["day.1"] = "Monday", ["day.2"] = "Tuesday", ["day.3"] = "Wednesday", ["day.4"] = "Thursday", ["day.5"] = "Friday", ["day.6"] = "Saturday",
+	-- Core y Game Selector
+	["sel.title"] = "Game Selector", ["sel.empty"] = "No modules registered", ["sel.empty.hint"] = "Run a module after the hub",
+	["sel.row"] = "v%s · GameId %s",
+	["status.active"] = "ACTIVE", ["status.compatible"] = "COMPATIBLE", ["status.incompatible"] = "INCOMPATIBLE",
+	["status.locked"] = "LOCKED", ["status.error"] = "ERROR",
+	["exp.title"] = "Current experience", ["exp.name"] = "Name", ["exp.unknown"] = "Unknown",
+	["unsupp.title"] = "Unsupported experience",
+	["unsupp.body"] = "Brawl Empire does not have a module for this experience yet. The rest of the hub (settings, themes and notifications) is still available.",
+	["unsupp.copy.name"] = "Identifiers", ["unsupp.copy"] = "Copy", ["unsupp.copied"] = "IDs copied",
+	["detail.title"] = "Selected game", ["detail.none"] = "Select a game from the list",
+	["detail.name"] = "Name", ["detail.version"] = "Version", ["detail.plan"] = "Plan", ["detail.status"] = "Status", ["detail.current"] = "Your PlaceId",
+	["detail.incompat.title"] = "Incompatible experience",
+	["detail.incompat.body"] = "This module only works in the experience it was made for. Its features are locked here, even if you select it.",
+	["detail.locked.title"] = "Locked module",
+	["detail.locked.body"] = "Requires Premium. The key system is not available yet, so its features stay locked.",
+	["detail.error.title"] = "Load error", ["detail.error.body"] = "The module failed to load (details in the F9 console).",
+	["act.open.name"] = "Module tabs", ["act.open"] = "Open", ["act.load.name"] = "Module", ["act.load"] = "Load",
+	["act.unload"] = "Unload", ["act.retry"] = "Retry",
+	["notify.active"] = "Module ready", ["notify.incompatible"] = "Incompatible experience: features locked",
+	["notify.compatible"] = "Compatible module", ["notify.locked"] = "Requires Premium", ["notify.error"] = "Could not load (see console)", ["notify.unloaded"] = "Module unloaded",
+	["tier.free"] = "Free", ["tier.premium"] = "Premium",
+	["mod.loaded"] = "Module %s loaded", ["mod.error"] = "Error loading the module (see console)",
+})
+if type(Settings.Language) == "string" and Loc.Languages[Settings.Language] then Loc.Current = Settings.Language end -- idioma guardado (si ya existe)
+-- <LANG:END>
 
 -- 5. UTILITIES
 local order = 0
@@ -188,14 +410,17 @@ local function box(parent, size, pos, color, props)
 	return f
 end
 local function label(parent, str, textSize, size, pos, color, bold)
-	return new("TextLabel", { Text = str, TextSize = textSize, Size = size, Position = pos or UDim2.new(), BackgroundTransparency = 1,
+	local o = new("TextLabel", { Text = Loc.T(str), TextSize = textSize, Size = size, Position = pos or UDim2.new(), BackgroundTransparency = 1,
 		TextColor3 = color or C.Text, FontFace = bold and F.Bold or F.Medium,
 		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, parent)
+	Loc.track(o, "Text", str) -- si str es una clave, el texto sigue al idioma
+	return o
 end
 local function button(parent, str, size, pos, callback, color)
-	local b = new("TextButton", { Text = str, Size = size, Position = pos or UDim2.new(), BackgroundColor3 = color or C.Card,
+	local b = new("TextButton", { Text = Loc.T(str), Size = size, Position = pos or UDim2.new(), BackgroundColor3 = color or C.Card,
 		TextColor3 = C.Text, TextSize = 12, FontFace = F.Bold, AutoButtonColor = true }, parent)
 	round(b)
+	Loc.track(b, "Text", str)
 	b.MouseEnter:Connect(function() tween(b, { TextTransparency = 0.2 }, 0.1) end)
 	b.MouseLeave:Connect(function() tween(b, { TextTransparency = 0 }, 0.1) end)
 	if callback then b.Activated:Connect(callback) end
@@ -246,7 +471,7 @@ local function fetchAsset(id) -- rbxassetid:// o link directo https
 	if not id:match("^https://") then return "" end
 	if imageCache[id] then return imageCache[id] end
 	local custom = getcustomasset or getsynasset
-	if not (writefile and custom) then imageError = "Sin getcustomasset" return "" end
+	if not (writefile and custom) then imageError = Loc.T("img.err.nocustom") return "" end
 	local base = "BrawlEmpire_" .. id:gsub("%W", ""):sub(-30)
 	for _, ext in ipairs({ ".png", ".jpg" }) do -- ya descargada: carga al instante
 		if isfile and isfile(base .. ext) then
@@ -254,29 +479,29 @@ local function fetchAsset(id) -- rbxassetid:// o link directo https
 			if ok then imageCache[id] = result return result end
 		end
 	end
-	local stage = "Falló la descarga"
+	local stage = Loc.T("img.err.download")
 	local ok, result = pcall(function()
 		local send = request or http_request or (syn and syn.request)
 		local data
 		if send then
 			local res = send({ Url = id, Method = "GET", Headers = { ["User-Agent"] = "Mozilla/5.0" } })
-			stage = "Falló la descarga (código " .. tostring(res.StatusCode) .. ")"
+			stage = Loc.T("img.err.http", tostring(res.StatusCode))
 			assert(res.StatusCode == 200)
 			data = res.Body
 		else
 			data = game:HttpGet(id)
 		end
-		stage = "El link no dio una imagen"
+		stage = Loc.T("img.err.notimage")
 		local ext = (data:sub(1, 4) == "\137PNG" and ".png") or (data:sub(1, 2) == "\255\216" and ".jpg")
 		assert(ext)
-		stage = "Falló writefile"
+		stage = Loc.T("img.err.write")
 		local file = "BrawlEmpire_" .. id:gsub("%W", ""):sub(-30) .. ext
 		writefile(file, data)
-		stage = "Falló getcustomasset"
+		stage = Loc.T("img.err.asset")
 		return custom(file)
 	end)
 	if not ok then
-		imageError = stage == "Falló la descarga" and tostring(result):sub(-34) or stage
+		imageError = stage == Loc.T("img.err.download") and tostring(result):sub(-34) or stage
 		warn("BrawlEmpire imagen:", stage, result)
 		return ""
 	end
@@ -354,8 +579,6 @@ shade.ZIndex = 3
 
 local header = box(main, UDim2.new(1, 0, 0, 52))
 header.ZIndex = 4
-local days = { "Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado" }
-local today = days[(tonumber(os.date("%w")) or 0) + 1]
 local brand = box(header, UDim2.fromOffset(200, 52), nil, nil, { Active = true })
 local function logo(parent, pos)
 	local holder = box(parent, UDim2.fromOffset(38, 38), pos, Color3.new(1, 1, 1))
@@ -374,15 +597,16 @@ local function logo(parent, pos)
 end
 logo(brand, UDim2.fromOffset(6, 7))
 label(brand, "BRAWL EMPIRE", 14, UDim2.fromOffset(148, 18), UDim2.fromOffset(50, 8), nil, true).FontFace = F.Black
-label(brand, "Premium · " .. Config.Version .. " · " .. today, 9, UDim2.fromOffset(148, 14), UDim2.fromOffset(50, 28), C.Muted)
+label(brand, "", 9, UDim2.fromOffset(148, 14), UDim2.fromOffset(50, 28), C.Muted).Name = "Sub" -- plan + version + dia: lo escribe refreshBrand() segun Core.Auth.tier
 local actions = box(header, UDim2.fromOffset(140, 32), UDim2.new(1, -148, 0, 10))
 list(actions, 4, true)
 local tabBar = scroller(main, UDim2.new(), UDim2.new(), true)
 list(tabBar, 4, true)
 tabBar.ZIndex = 4
-local searchBox = new("TextBox", { Visible = false, PlaceholderText = "Buscar función...", Text = "", ClearTextOnFocus = false,
+local searchBox = new("TextBox", { Visible = false, PlaceholderText = Loc.T("ui.search"), Text = "", ClearTextOnFocus = false,
 	BackgroundColor3 = C.Second, TextColor3 = C.Text, PlaceholderColor3 = C.Muted, TextSize = 12, FontFace = F.Medium, ZIndex = 5 }, main)
 round(searchBox) line(searchBox, C.Accent)
+Loc.track(searchBox, "PlaceholderText", "ui.search")
 local body = box(main, UDim2.new(), UDim2.new())
 body.ZIndex = 4
 
@@ -479,7 +703,7 @@ local function applyTheme(id)
 		art.Image, heroArt.Image = image, image
 		tween(art, { ImageTransparency = 0 }, 0.35)
 		tween(shade, { BackgroundTransparency = 1 - t.Overlay }, 0.35)
-		if image == "" and t.Image:match("^https://") then notify("Imagen no cargó", imageError, "Error", 8) end
+		if image == "" and t.Image:match("^https://") then notify("themes.imgfail", imageError, "Error", 8) end
 	end)
 	save()
 end
@@ -492,7 +716,7 @@ local function preview(parent, t, size, pos)
 	return p, img
 end
 local function openThemes()
-	local panel, width = openModal("INTERFACE THEMES", 520, 380, "palette")
+	local panel, width = openModal("themes.title", 520, 380, "palette")
 	local selected = findTheme(Settings.Theme)
 	local big, bigImg = preview(panel, selected, UDim2.new(1, -24, 0, 70), UDim2.fromOffset(12, 40))
 	local bigName = label(big, "  " .. selected.Name, 15, UDim2.fromScale(1, 1), nil, nil, true)
@@ -521,10 +745,10 @@ local function openThemes()
 			bigName.Text = "  " .. t.Name
 		end)
 	end
-	button(panel, "Close", UDim2.new(0.5, -16, 0, 34), UDim2.new(0, 12, 1, -42), closeModal)
-	button(panel, "Apply", UDim2.new(0.5, -16, 0, 34), UDim2.new(0.5, 4, 1, -42), function()
+	button(panel, "common.close", UDim2.new(0.5, -16, 0, 34), UDim2.new(0, 12, 1, -42), closeModal)
+	button(panel, "common.apply", UDim2.new(0.5, -16, 0, 34), UDim2.new(0.5, 4, 1, -42), function()
 		applyTheme(selected.Id)
-		notify("Tema aplicado", selected.Name, "Success")
+		notify("themes.applied", selected.Name, "Success")
 		closeModal()
 	end, C.Accent)
 end
@@ -547,7 +771,7 @@ local function row(sec, name, desc, height, ic)
 	if ic then icon(r, ic, 16, UDim2.new(0, 10, 0.5, -8), C.Accent) end
 	label(r, name, 11, UDim2.new(1, -(x + 100), 0, 18), UDim2.fromOffset(x, desc and 5 or 13))
 	if desc then label(r, desc, 9, UDim2.new(1, -(x + 56), 0, 14), UDim2.fromOffset(x, 24), C.Muted) end
-	table.insert(searchable, { r, string.lower(name .. " " .. (desc or "")) })
+	table.insert(searchable, { r, string.lower(Loc.T(name) .. " " .. Loc.T(desc or "")), name, desc })
 	return r
 end
 local function toggle(sec, name, desc, default, callback, ic)
@@ -601,21 +825,22 @@ local function dropdown(sec, name, options, callback)
 		for _, option in ipairs(options) do
 			button(items, option, UDim2.new(1, -4, 0, 32), nil, function()
 				current = option
-				shown.Text = option
+				Loc.bind(shown, option) -- si la opcion es una clave, se traduce con el idioma
 				closeModal()
 				if callback then callback(option) end
 			end, option == current and C.Accent or C.Card)
 		end
 	end, C.Second)
-	shown = label(b, "Elegir", 11, UDim2.new(1, -32, 1, 0), UDim2.fromOffset(10, 0), nil, true)
+	shown = label(b, "ui.choose", 11, UDim2.new(1, -32, 1, 0), UDim2.fromOffset(10, 0), nil, true)
 	icon(b, "chevron", 14, UDim2.new(1, -22, 0.5, -7), C.Muted)
 end
 local function input(sec, name, placeholder, callback)
 	local r = row(sec, name, nil, 70)
 	r:FindFirstChildOfClass("TextLabel").Position = UDim2.fromOffset(10, 6)
-	local t = new("TextBox", { Text = "", PlaceholderText = placeholder, ClearTextOnFocus = false, Size = UDim2.new(1, -20, 0, 32), Position = UDim2.fromOffset(10, 30),
+	local t = new("TextBox", { Text = "", PlaceholderText = Loc.T(placeholder), ClearTextOnFocus = false, Size = UDim2.new(1, -20, 0, 32), Position = UDim2.fromOffset(10, 30),
 		BackgroundColor3 = C.Second, TextColor3 = C.Text, PlaceholderColor3 = C.Muted, TextSize = 11, FontFace = F.Medium }, r)
 	round(t)
+	Loc.track(t, "PlaceholderText", placeholder)
 	local s = line(t)
 	t.Focused:Connect(function() tween(s, { Color = C.Accent }) end)
 	t.FocusLost:Connect(function(enter)
@@ -635,10 +860,13 @@ local function action(sec, name, text, callback, o) -- o = { icon, desc, rowIcon
 		t.Size, t.Position = UDim2.new(1, -22, 1, 0), UDim2.fromOffset(22, 0)
 		icon(b, o.icon, 13, UDim2.fromOffset(9, 8))
 	end
+	return r, t, b -- fila, texto del boton y boton (p. ej. para cambiar el texto al cambiar de idioma)
 end
-local function info(sec, name, initial, ic)
-	local v = label(row(sec, name, nil, nil, ic), initial or "N/A", 11, UDim2.fromOffset(100, 44), UDim2.new(1, -108, 0, 0), C.Accent, true)
-	v.TextXAlignment = Enum.TextXAlignment.Right
+local function info(sec, name, initial, ic) -- el valor ocupa el 58 % de la fila y se ajusta a varias lineas (antes: 100 px fijos y "...")
+	local r = row(sec, name, nil, nil, ic)
+	r:FindFirstChildOfClass("TextLabel").Size = UDim2.new(0.42, -(ic and 34 or 10), 0, 18)
+	local v = label(r, initial or Loc.T("common.na"), 11, UDim2.new(0.58, -12, 1, 0), UDim2.new(0.42, 4, 0, 0), C.Accent, true)
+	v.TextXAlignment, v.TextWrapped = Enum.TextXAlignment.Right, true -- TextTruncate AtEnd solo corta si no cabe en la altura de la fila
 	return v
 end
 
@@ -647,10 +875,24 @@ local pages, tabButtons, tabIcons, current = {}, {}, {}, nil
 local function filter()
 	local q = searchBox.Visible and string.lower(searchBox.Text) or ""
 	for _, item in ipairs(searchable) do
-		item[1].Visible = q == "" or string.find(item[2], q, 1, true) ~= nil
+		local hay = item[3] and string.lower(Loc.T(item[3]) .. " " .. Loc.T(item[4] or "")) or item[2] -- se recalcula con el idioma actual
+		item[1].Visible = q == "" or string.find(hay, q, 1, true) ~= nil
 	end
 end
 searchBox:GetPropertyChangedSignal("Text"):Connect(filter)
+local function revealTab(key) -- desplaza la barra para que la pestaña activa quede a la vista (con 12 px de margen)
+	task.defer(function() -- espera a que el layout de la barra calcule posiciones y tamaños
+		local b = tabButtons[key]
+		if not b or not b.Parent or tabBar.AbsoluteSize.X <= 0 then return end
+		local view, from = tabBar.AbsoluteSize.X, tabBar.CanvasPosition.X
+		local left = b.AbsolutePosition.X - tabBar.AbsolutePosition.X + from
+		local right, target = left + b.AbsoluteSize.X, from
+		if left - 12 < from then target = left - 12
+		elseif right + 12 > from + view then target = right + 12 - view end
+		target = math.clamp(target, 0, math.max(0, tabBar.AbsoluteCanvasSize.X - view))
+		if math.abs(target - from) > 1 then tween(tabBar, { CanvasPosition = Vector2.new(target, 0) }, 0.25) end
+	end)
+end
 local function showTab(name)
 	if current == name then return end
 	current = name
@@ -661,6 +903,7 @@ local function showTab(name)
 	end
 	pages[name].frame.Position = UDim2.fromOffset(0, 10)
 	tween(pages[name].frame, { Position = UDim2.new() })
+	revealTab(name)
 end
 local function addTab(name, ic, key)
 	key = key or name -- name = texto visible; key = clave interna (los modulos usan "<Id>/<Nombre>")
@@ -678,14 +921,14 @@ local function addTab(name, ic, key)
 	local left = box(cols, UDim2.new(), nil, nil, { AutomaticSize = Enum.AutomaticSize.Y })
 	local right = box(cols, UDim2.new(), nil, nil, { AutomaticSize = Enum.AutomaticSize.Y })
 	list(left, 8) list(right, 8)
-	local hero = name == "Home" and box(right, UDim2.new(1, 0, 0, 100), nil, Color3.new(1, 1, 1)) or nil
+	local hero = key == "Home" and box(right, UDim2.new(1, 0, 0, 100), nil, Color3.new(1, 1, 1)) or nil
 	pages[key] = { frame = frame, layout = layout, left = left, right = right, hero = hero,
-		ratio = name == "Home" and 0.36 or 0.5, rightOrder = right.LayoutOrder }
+		ratio = key == "Home" and 0.36 or 0.5, rightOrder = right.LayoutOrder }
 	return pages[key]
 end
 
 -- 14. HOME + TABS
-local home = addTab("Home", "home")
+local home = addTab("tab.home", "home", "Home")
 round(home.hero, 12) line(home.hero, C.Accent).Transparency = 0.5
 gradient(home.hero, C.Second, C.Border)
 heroArt = new("ImageLabel", { Size = UDim2.fromScale(0.6, 1), Position = UDim2.fromScale(0.4, 0), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop }, home.hero)
@@ -698,12 +941,12 @@ for _, word in ipairs({ { "BRAWL", C.Text }, { "EMPIRE", C.Accent } }) do
 	l.FontFace, l.TextTruncate, l.AutomaticSize, l.TextStrokeTransparency = F.BlackItalic, Enum.TextTruncate.None, Enum.AutomaticSize.X, 0.5
 end
 icon(home.hero, "rocket", 12, UDim2.fromOffset(14, 48), C.Pink)
-label(home.hero, "NEXT GENERATION HUB  " .. Config.Version, 9, UDim2.new(1, -40, 0, 14), UDim2.fromOffset(30, 47), C.Pink, true).TextStrokeTransparency = 0.5
-label(home.hero, "Welcome back,", 11, UDim2.new(1, -24, 0, 14), UDim2.fromOffset(14, 64), C.Muted).TextStrokeTransparency = 0.5
+Loc.bind(label(home.hero, "", 9, UDim2.new(1, -40, 0, 14), UDim2.fromOffset(30, 47), C.Pink, true), "home.slogan", Config.Version).TextStrokeTransparency = 0.5
+label(home.hero, "home.welcome", 11, UDim2.new(1, -24, 0, 14), UDim2.fromOffset(14, 64), C.Muted).TextStrokeTransparency = 0.5
 label(home.hero, player.DisplayName, 15, UDim2.new(0.6, -24, 0, 20), UDim2.fromOffset(14, 77), nil, true).TextStrokeTransparency = 0.5
 
 -- Columna izquierda: Player Info + Credits
-local me = section(home.left, "Player Info", "user")
+local me = section(home.left, "home.player", "user")
 local profile = box(me, UDim2.new(1, 0, 0, 52))
 local avatar = new("ImageLabel", { Size = UDim2.fromOffset(48, 48), Position = UDim2.fromOffset(0, 2), BackgroundColor3 = C.Card }, profile)
 round(avatar, 24) line(avatar, C.Accent).Transparency = 0.2
@@ -714,28 +957,28 @@ end)
 label(profile, player.DisplayName, 13, UDim2.new(1, -96, 0, 18), UDim2.fromOffset(58, 8), nil, true)
 label(profile, "@" .. player.Name, 10, UDim2.new(1, -96, 0, 16), UDim2.fromOffset(58, 27), C.Muted)
 iconButton(profile, "copy", UDim2.fromOffset(28, 28), UDim2.new(1, -28, 0, 12), function() -- copia el username
-	if setclipboard then setclipboard(player.Name) notify("Copiado", player.Name, "Success")
-	else notify("Username", player.Name) end
+	if setclipboard then setclipboard(player.Name) notify("common.copied", player.Name, "Success")
+	else notify("home.username", player.Name) end
 end, C.Second, 14)
-local playtime = info(me, "Playtime", "00:00", "clock")
-local state = info(me, "Estado", "Listo", "shield")
+local playtime = info(me, "home.playtime", "00:00", "clock")
+local state = info(me, "home.state", "home.state.ready", "shield")
 state.TextColor3 = C.Green
 
-local credits = section(home.left, "Credits", "users")
-for _, link in ipairs({ { "Discord", "Join Server", "users" }, { "TikTok", "Follow", "globe" } }) do
+local credits = section(home.left, "home.credits", "users")
+for _, link in ipairs({ { "Discord", "home.link.discord", "users" }, { "TikTok", "home.link.tiktok", "globe" } }) do
 	local name = link[1]
-	action(credits, name, "Copiar", function()
+	action(credits, name, "common.copy", function()
 		local url = Config.Links[name]
-		if url == "" then notify(name, "Configura el enlace en Config.Links", "Warning")
-		elseif setclipboard then setclipboard(url) notify(name, "Enlace copiado", "Success")
+		if url == "" then notify(name, "home.link.unset", "Warning")
+		elseif setclipboard then setclipboard(url) notify(name, "home.link.copied", "Success")
 		else notify(name, url) end
 	end, { icon = "copy", desc = link[2], rowIcon = link[3], width = 82 })
 end
-label(credits, "Developed by " .. Config.Developer, 9, UDim2.new(1, 0, 0, 18), nil, C.Muted).TextXAlignment = Enum.TextXAlignment.Center
+Loc.bind(label(credits, "", 9, UDim2.new(1, 0, 0, 18), nil, C.Muted), "home.dev", Config.Developer).TextXAlignment = Enum.TextXAlignment.Center
 
 -- Columna derecha: hero + System Overview + Quick Settings
-local system, sysHead = section(home.right, "System Overview", "activity")
-local players = label(sysHead, "Jugadores  N/A", 10, UDim2.new(0, 130, 1, 0), UDim2.new(1, -130, 0, 0), C.Muted, true)
+local system, sysHead = section(home.right, "home.system", "activity")
+local players = label(sysHead, Loc.T("home.players.na"), 10, UDim2.new(0, 130, 1, 0), UDim2.new(1, -130, 0, 0), C.Muted, true)
 players.TextXAlignment = Enum.TextXAlignment.Right
 local tiles = box(system, UDim2.fromScale(1, 0), nil, nil, { AutomaticSize = Enum.AutomaticSize.Y })
 new("UIGridLayout", { CellSize = UDim2.new(0.25, -5, 0, 62), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, tiles)
@@ -752,53 +995,57 @@ local function tile(name, ic, tint, initial, caption)
 	local note = label(f, caption, 8, UDim2.new(1, -14, 0, 12), UDim2.fromOffset(9, 45), tint, true)
 	return { value = value, note = note, icon = glyph, stroke = stroke }
 end
-local fps = tile("FPS", "zap", C.Accent, "N/A", "...")
-local ping = tile("Ping", "wifi", C.Accent, "N/A", "...")
-local region = tile("Region", "globe", C.Accent, "N/A", "your region")
+local fps = tile("FPS", "zap", C.Accent, Loc.T("common.na"), "...")
+local ping = tile("Ping", "wifi", C.Accent, Loc.T("common.na"), "...")
+local region = tile("home.region", "globe", C.Accent, Loc.T("common.na"), "home.region.cap")
 local okx, exName, exVer = pcall(identifyexecutor)
-tile("Executor", "terminal", C.Pink, okx and tostring(exName) or "Unknown", okx and tostring(exVer or "") or "")
+tile("home.executor", "terminal", C.Pink, okx and tostring(exName) or Loc.T("common.unknown"), okx and tostring(exVer or "") or "")
 task.spawn(function()
 	local ok, code = pcall(function() return game:GetService("LocalizationService"):GetCountryRegionForPlayerAsync(player) end)
 	if ok and code and region.value.Parent then region.value.Text = code end
 end)
 
-local quick = section(home.right, "Quick Settings", "sliders")
+local quick = section(home.right, "home.quick", "sliders")
 local shadows = Lighting.GlobalShadows
-toggle(quick, "Performance Mode", "Desactiva sombras globales", false, function(v)
+toggle(quick, "quick.perf", "quick.perf.desc", false, function(v)
 	Lighting.GlobalShadows = not v and shadows
-	notify("Performance", v and "Activado" or "Desactivado", "Success")
+	notify("quick.perf", v and "common.on" or "common.off", "Success")
 end, "zap")
-toggle(quick, "Notifications", "Avisos emergentes", Settings.Notify, function(v)
+toggle(quick, "quick.notify", "quick.notify.desc", Settings.Notify, function(v)
 	Settings.Notify = v
 	save()
 end, "bell")
-action(quick, "Interface Themes", "Abrir", openThemes, { rowIcon = "palette" })
+action(quick, "quick.themes", "common.open", openThemes, { rowIcon = "palette" })
 
-local function changed(title) return function(v) notify(title, tostring(v)) end end
+local function changed(title) return function(v) -- titulo y valor pueden ser claves (se traducen en la notificacion)
+	notify(title, type(v) == "boolean" and (v and "common.on" or "common.off") or tostring(v))
+end end
 local icons = { Farm = "tractor", ["Sub Farm"] = "sprout", ["Sea / ESP"] = "compass", Player = "user", Dungeon = "castle", Trials = "swords", Shop = "cart", Misc = "settings" }
+local tabNames = { Farm = "tab.farm", ["Sub Farm"] = "tab.subfarm", ["Sea / ESP"] = "tab.sea", Player = "tab.player", Dungeon = "tab.dungeon", Trials = "tab.trials", Shop = "tab.shop", Misc = "tab.misc" }
 for _, name in ipairs({ "Farm", "Sub Farm", "Sea / ESP", "Player", "Dungeon", "Trials", "Shop", "Misc" }) do
-	local p = addTab(name, icons[name])
+	local p = addTab(tabNames[name], icons[name], name) -- texto visible = clave de idioma; la clave interna sigue siendo el nombre original
 	if name == "Farm" then
-		local s = section(p.left, "General Settings", "sliders")
-		toggle(s, "Enable Feature", "Demonstration toggle", false, changed("Farm"))
-		dropdown(s, "Mode", { "Mode A", "Mode B", "Mode C" }, changed("Selected"))
-		slider(section(p.right, "Configuration", "settings"), "Intensity", 1, 100, 50)
+		local s = section(p.left, "demo.general", "sliders")
+		toggle(s, "demo.enable", "demo.enable.desc", false, changed("tab.farm"))
+		dropdown(s, "demo.mode", { "demo.mode.a", "demo.mode.b", "demo.mode.c" }, changed("demo.selected"))
+		slider(section(p.right, "demo.config", "settings"), "demo.intensity", 1, 100, 50)
 	elseif name == "Player" then
-		toggle(section(p.left, "Player Settings", "user"), "Example Option", "Customize your experience", false)
-		slider(section(p.right, "Customization", "palette"), "Value", 0, 100, 25)
+		toggle(section(p.left, "demo.player.settings", "user"), "demo.example", "demo.example.desc", false)
+		slider(section(p.right, "demo.custom", "palette"), "demo.value", 0, 100, 25)
 	elseif name == "Dungeon" then
-		dropdown(section(p.left, "Dungeon Settings", "castle"), "Difficulty", { "Easy", "Normal", "Hard" })
-		action(section(p.right, "Actions", "zap"), "Demo", "Run", function() notify("Dungeon", "Demo action executed", "Success") end)
+		dropdown(section(p.left, "demo.dungeon.settings", "castle"), "demo.difficulty", { "demo.diff.easy", "demo.diff.normal", "demo.diff.hard" })
+		action(section(p.right, "demo.actions", "zap"), "demo.demo", "demo.run", function() notify("tab.dungeon", "demo.executed", "Success") end)
 	elseif name == "Misc" then
-		local s = section(p.left, "Miscellaneous", "settings")
-		action(s, "Interface Themes", "Abrir", openThemes, { rowIcon = "palette" })
-		input(s, "Texto", "Enter text...", changed("Input received"))
-		local n = section(p.right, "Notifications", "bell")
+		local s = section(p.left, "settings.misc", "settings")
+		action(s, "quick.themes", "common.open", openThemes, { rowIcon = "palette" })
+		input(s, "settings.text", "settings.text.ph", changed("settings.text.received"))
+		local n = section(p.right, "settings.notify", "bell")
 		for _, kind in ipairs({ "Success", "Warning", "Error", "Info" }) do
-			action(n, kind, "Probar", function() notify(kind, "Notificación de prueba", kind) end, { rowIcon = kinds[kind][1] })
+			local text = "notify.kind." .. kind:lower()
+			action(n, text, "common.test", function() notify(text, "settings.notify.test", kind) end, { rowIcon = kinds[kind][1] })
 		end
 	else
-		info(section(p.left, name, icons[name]), "Funciones", "Sin añadir")
+		info(section(p.left, tabNames[name], icons[name]), "tab.features", "tab.features.none")
 	end
 end
 
@@ -809,7 +1056,7 @@ local grip = box(pill, UDim2.new(1, -78, 1, 0), nil, nil, { Active = true })
 logo(grip, UDim2.fromOffset(6, 3))
 label(grip, "BRAWL EMPIRE", 11, UDim2.fromOffset(130, 16), UDim2.fromOffset(50, 7), nil, true)
 icon(grip, "activity", 11, UDim2.fromOffset(50, 25), C.Green)
-local status = label(grip, "Activa", 9, UDim2.fromOffset(120, 14), UDim2.fromOffset(66, 24), C.Green, true)
+local status = label(grip, "pill.active", 9, UDim2.fromOffset(120, 14), UDim2.fromOffset(66, 24), C.Green, true)
 draggable(grip, pill, function()
 	local s, c = gui.AbsoluteSize, pill.Position
 	Settings.PillX, Settings.PillY = c.X.Offset / s.X, c.Y.Offset / s.Y
@@ -879,6 +1126,7 @@ local function relayout()
 	end
 	closeModal()
 	if pill.Visible then placePill() end
+	if current then revealTab(current) end
 end
 connect(gui:GetPropertyChangedSignal("AbsoluteSize"), relayout)
 
@@ -905,39 +1153,8 @@ local Core = {
 function Core.Auth.has(tier) return tier == "free" or Core.Auth.tier == tier end
 function Core.Experience.refresh() Core.Experience.GameId, Core.Experience.PlaceId = game.GameId, game.PlaceId end
 
--- Textos del Core (un solo sitio). Core.T(clave, ...) cae a es y despues a la propia clave. Añadir un idioma = añadir una tabla.
-Core.Localization = { Current = "es", Languages = { en = {}, es = {
-	["sel.title"] = "Game Selector", ["sel.empty"] = "Sin módulos registrados", ["sel.empty.hint"] = "Ejecuta un módulo después del hub",
-	["sel.row"] = "v%s · GameId %s",
-	["status.active"] = "ACTIVO", ["status.compatible"] = "COMPATIBLE", ["status.incompatible"] = "INCOMPATIBLE",
-	["status.locked"] = "BLOQUEADO", ["status.error"] = "ERROR",
-	["exp.title"] = "Experiencia actual", ["exp.name"] = "Nombre", ["exp.unknown"] = "Desconocido",
-	["unsupp.title"] = "Experiencia no compatible",
-	["unsupp.body"] = "Brawl Empire aún no tiene un módulo para esta experiencia. El resto del hub (ajustes, temas y notificaciones) sigue disponible.",
-	["unsupp.copy.name"] = "Identificadores", ["unsupp.copy"] = "Copiar", ["unsupp.copied"] = "IDs copiados",
-	["detail.title"] = "Juego seleccionado", ["detail.none"] = "Selecciona un juego de la lista",
-	["detail.name"] = "Nombre", ["detail.version"] = "Versión", ["detail.plan"] = "Plan", ["detail.status"] = "Estado", ["detail.current"] = "Tu PlaceId",
-	["detail.incompat.title"] = "Experiencia incompatible",
-	["detail.incompat.body"] = "Este módulo solo funciona en la experiencia para la que fue creado. Sus funciones están bloqueadas aquí, aunque lo selecciones.",
-	["detail.locked.title"] = "Módulo bloqueado",
-	["detail.locked.body"] = "Requiere Premium. El sistema de claves aún no está disponible, así que sus funciones siguen bloqueadas.",
-	["detail.error.title"] = "Error al cargar", ["detail.error.body"] = "El módulo falló al cargar (detalles en la consola F9).",
-	["act.open.name"] = "Pestañas del módulo", ["act.open"] = "Abrir", ["act.load.name"] = "Módulo", ["act.load"] = "Cargar",
-	["act.unload"] = "Descargar", ["act.retry"] = "Reintentar",
-	["notify.active"] = "Módulo listo", ["notify.incompatible"] = "Experiencia incompatible: funciones bloqueadas",
-	["notify.compatible"] = "Módulo compatible", ["notify.locked"] = "Requiere Premium", ["notify.error"] = "No se pudo cargar (ver consola)", ["notify.unloaded"] = "Módulo descargado",
-	["tier.free"] = "Free", ["tier.premium"] = "Premium",
-	["mod.loaded"] = "Módulo %s cargado", ["mod.error"] = "Error al cargar el módulo (ver consola)",
-} } }
-function Core.T(key, ...)
-	local L = Core.Localization
-	local text = (L.Languages[L.Current] or {})[key] or L.Languages.es[key] or key
-	if select("#", ...) > 0 then
-		local ok, out = pcall(string.format, text, ...)
-		return ok and out or text
-	end
-	return text
-end
+-- Textos: viven en el bloque LANG (seccion 4b). Core.Localization = Loc; Core.T(clave, ...) cae a es y despues a la propia clave.
+Core.Localization, Core.T = Loc, Loc.T
 
 -- Iconos: misma biblioteca que Assets/Icons (IconData + IconAlias). Un modulo puede AÑADIR iconos, nunca reemplazar los existentes.
 function Core.Icons.resolve(name) return IconAlias[name] or name end
@@ -1032,7 +1249,7 @@ do -- helpers privados: los locales de este bloque se liberan al terminar
 	local function makeContext(def, inst) -- ctx: lo unico que ve un modulo del Core
 		local settings = M.settings(def.Id, def.Defaults)
 		local ctx = { id = def.Id, name = def.Name, version = def.Version, tier = def.Tier or "free", experience = Core.Experience,
-			ui = Core.UI, C = C, F = F, auth = Core.Auth, settings = settings, notify = notify, save = save }
+			ui = Core.UI, C = C, F = F, auth = Core.Auth, settings = settings, notify = notify, save = save, T = Loc.T }
 		function ctx.bind(key, fn) -- callback para toggle/slider: guarda ctx.settings[key] y luego llama a fn(valor)
 			return function(v)
 				settings[key] = v
@@ -1047,6 +1264,7 @@ do -- helpers privados: los locales de este bloque se liberan al terminar
 		end
 		function ctx.onUnload(fn) table.insert(inst.cleanups, fn) end
 		function ctx.reset() return M.resetSettings(def.Id) end
+		function ctx.addTexts(lang, dict) return Loc.add(lang, dict, def.Id .. ".") end -- textos propios: las claves deben empezar por "<Id>."
 		function ctx.log(...) warn("[BrawlEmpire:" .. def.Id .. "]", ...) end
 		return ctx
 	end
@@ -1246,7 +1464,7 @@ end
 -- <SELECTOR:BEGIN>
 do
 	local M, T = Core.Modules, Core.T
-	local page = addTab("Games", "games")
+	local page = addTab("tab.games", "games", "Games")
 	tabButtons.Games.LayoutOrder = tabButtons.Home.LayoutOrder + 1 -- justo despues de Home
 	local grow = { AutomaticSize = Enum.AutomaticSize.Y }
 	local function holder(sec) -- contenedor que se vacia y se vuelve a llenar sin tocar la cabecera de la seccion
@@ -1254,9 +1472,9 @@ do
 		list(h, 7)
 		return h
 	end
-	local listBox = holder((section(page.left, T("sel.title"), "games")))
-	local expBox = holder((section(page.right, T("exp.title"), "globe")))
-	local detBox = holder((section(page.right, T("detail.title"), "info")))
+	local listBox = holder((section(page.left, "sel.title", "games")))
+	local expBox = holder((section(page.right, "exp.title", "globe")))
+	local detBox = holder((section(page.right, "detail.title", "info")))
 
 	local function clear(h) for _, c in ipairs(h:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end end
 	local function stateColor(s) -- colores de estado: acento del tema para "compatible", fijos para el resto
@@ -1350,6 +1568,7 @@ do
 		end)
 	end
 	M.onChange(refresh)
+	Core.Localization.onChange(refresh) -- al cambiar de idioma se redibujan los estados y textos dinamicos
 	render()
 
 	task.spawn(function() -- nombre real de la experiencia (si Roblox no lo da, se queda "Desconocido")
@@ -1361,6 +1580,66 @@ do
 	end)
 end
 -- <SELECTOR:END>
+
+-- CABECERA: plan REAL (Core.Auth.tier) + version + dia. Solo "premium" muestra Premium; cualquier otro valor se muestra como Free.
+local function refreshBrand()
+	local sub = brand:FindFirstChild("Sub")
+	if not sub then return end
+	local premium = Core.Auth.tier == "premium"
+	sub.Text = Core.T("tier." .. (premium and "premium" or "free")) .. " · " .. Config.Version .. " · " .. Core.T("day." .. (os.date("%w") or "0"))
+	sub.TextColor3 = premium and C.Pink or C.Muted
+end
+
+-- 17. SELECT MODAL + IDIOMA (Fase 5): Core.Modal.select es reutilizable (la Fase 6 lo usara para los temas)
+-- <LANGUI:BEGIN>
+do
+	local L = Core.Localization
+	-- o = { title, icon, current, width, onSelect = fn(id), options = { { id, name, desc, badge, icon } } }; title/name/desc pueden ser claves
+	function Core.Modal.select(o)
+		local opts = o.options or {}
+		local panel = openModal(o.title, o.width or 300, 56 + #opts * 54, o.icon)
+		local items = scroller(panel, UDim2.new(1, -20, 1, -50), UDim2.fromOffset(10, 44))
+		list(items, 4)
+		for _, opt in ipairs(opts) do
+			local selected = opt.id == o.current
+			local card = button(items, "", UDim2.new(1, -4, 0, 50), nil, function()
+				closeModal()
+				if o.onSelect then o.onSelect(opt.id) end
+			end, C.Card)
+			local stroke = line(card, selected and C.Accent or C.Border)
+			stroke.Transparency = selected and 0.1 or 0.75
+			local x = 12
+			if opt.badge then -- insignia con las iniciales (no se inventan iconos)
+				local tag = box(card, UDim2.fromOffset(34, 34), UDim2.fromOffset(8, 8), C.Second)
+				round(tag, 8)
+				label(tag, opt.badge, 11, UDim2.fromScale(1, 1), nil, C.Accent, true).TextXAlignment = Enum.TextXAlignment.Center
+				x = 52
+			elseif opt.icon then
+				icon(card, opt.icon, 18, UDim2.fromOffset(12, 16), C.Accent)
+				x = 40
+			end
+			label(card, opt.name, 12, UDim2.new(1, -(x + 34), 0, 18), UDim2.fromOffset(x, opt.desc and 8 or 16), nil, true)
+			if opt.desc then label(card, opt.desc, 9, UDim2.new(1, -(x + 34), 0, 14), UDim2.fromOffset(x, 27), C.Muted) end
+			if selected then icon(card, "check", 16, UDim2.new(1, -28, 0.5, -8), C.Accent) end
+		end
+		return panel
+	end
+
+	local sec = section(pages.Misc.left, "settings.language", "globe")
+	sec.LayoutOrder = -1 -- primera seccion de Ajustes
+	local _, shown = action(sec, "settings.language.row", L.Names[L.Current], function()
+		local options = {}
+		for _, item in ipairs(L.list()) do -- nombre nativo + nombre en el idioma actual (si existe)
+			table.insert(options, { id = item.id, name = item.name, badge = item.id:sub(1, 2):upper(), desc = L.isKey("lang." .. item.id) and ("lang." .. item.id) or nil })
+		end
+		Core.Modal.select({ title = "settings.language.pick", icon = "globe", current = L.Current, options = options, onSelect = function(id)
+			if id ~= L.Current and L.set(id) then notify("settings.language.changed", L.Names[id], "Success") end
+		end })
+	end, { rowIcon = "globe", desc = "settings.language.desc", width = 112 })
+	L.onChange(function() shown.Text = L.Names[L.Current] end)
+	L.onChange(refreshBrand)
+end
+-- <LANGUI:END>
 
 -- LIVE STATS
 local frames, last, start = 0, os.clock(), os.clock()
@@ -1374,26 +1653,28 @@ connect(RunService.RenderStepped, function()
 	local f = math.floor(frames / (now - last) + 0.5)
 	frames, last = 0, now
 	fps.value.Text = tostring(f)
-	paint(fps, f >= 55 and "EXCELLENT" or f >= 40 and "GOOD" or f >= 25 and "FAIR" or "POOR", f >= 40 and C.Green or f >= 25 and C.Yellow or C.Red)
+	paint(fps, Loc.T(f >= 55 and "perf.excellent" or f >= 40 and "perf.good" or f >= 25 and "perf.fair" or "perf.poor"), f >= 40 and C.Green or f >= 25 and C.Yellow or C.Red)
 	local ok, ms = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
-	local pingText = "N/A"
+	local pingText = Loc.T("common.na")
 	if ok then
 		local p = math.floor(ms)
 		pingText = p .. " ms"
-		paint(ping, p <= 60 and "EXCELLENT" or p <= 120 and "GOOD" or p <= 200 and "FAIR" or "POOR", p <= 120 and C.Green or p <= 200 and C.Yellow or C.Red)
+		paint(ping, Loc.T(p <= 60 and "perf.excellent" or p <= 120 and "perf.good" or p <= 200 and "perf.fair" or "perf.poor"), p <= 120 and C.Green or p <= 200 and C.Yellow or C.Red)
 	end
 	ping.value.Text = pingText
 	local t = math.floor(now - start)
 	playtime.Text = string.format("%02d:%02d", t // 60, t % 60)
-	players.Text = "Jugadores  " .. #Players:GetPlayers() .. " / " .. Players.MaxPlayers
+	players.Text = Loc.T("home.players", #Players:GetPlayers(), Players.MaxPlayers)
 	status.Text = f .. " FPS | " .. pingText
+	refreshBrand() -- sigue a Core.Auth.tier sin necesitar un evento
 end)
 
 if gui.AbsoluteSize.X == 0 then gui:GetPropertyChangedSignal("AbsoluteSize"):Wait() end
 relayout()
 applyTheme(Settings.Theme)
+refreshBrand()
 showTab("Home")
 Core.Modules.boot() -- carga los modulos registrados que coincidan con esta experiencia
 main.Size = UDim2.fromOffset(fullSize.X.Offset * 0.85, fullSize.Y.Offset * 0.85)
 tween(main, { Size = fullSize }, 0.3)
-notify("Brawl Empire", "Interfaz cargada", "Success")
+notify("Brawl Empire", "notify.loaded", "Success")
