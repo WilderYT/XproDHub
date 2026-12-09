@@ -1,4 +1,4 @@
-- BRAWL EMPIRE HUB | LocalScript (StarterPlayerScripts)
+-- BRAWL EMPIRE HUB | LocalScript (StarterPlayerScripts)
 -- 1. SERVICES
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
