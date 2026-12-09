@@ -141,7 +141,7 @@ local Accents = {
 	DefaultDark = { "8B5CF6", "D946EF" }, Rakuzan = { "9333EA", "E0457B" }, BlackHole = { "6366F1", "F5A524" },
 	Ninja = { "D7263D", "F97316" }, Galaxy = { "7C3AED", "C026D3" },
 	Cyberpunk = { "0891B2", "DB2BB5" }, Minimal = { "7C74A8", "A78BDA" }, BlackRed = { "E11D48", "8F1D2C" },
-	WineRed = { "C8203F", "FF5A6E" },
+	WineRed = { "D52A4B", "FF5A6E" },
 }
 
 -- 4. SETTINGS (archivo si existe writefile; si no, solo la sesión)
@@ -264,7 +264,7 @@ function Loc.list() -- { { id, name } } en orden
 end
 
 Loc.add("es", {
-	["common.close"] = "Cerrar", ["common.apply"] = "Aplicar", ["common.open"] = "Abrir", ["common.copy"] = "Copiar", ["common.copied"] = "Copiado",
+	["common.open"] = "Abrir", ["common.copy"] = "Copiar", ["common.copied"] = "Copiado",
 	["common.test"] = "Probar", ["common.on"] = "Activado", ["common.off"] = "Desactivado", ["common.na"] = "N/D", ["common.unknown"] = "Desconocido",
 	["ui.choose"] = "Elegir", ["ui.search"] = "Buscar función...",
 	["tab.home"] = "Inicio", ["tab.games"] = "Juegos", ["tab.farm"] = "Granja", ["tab.subfarm"] = "Sub Granja", ["tab.sea"] = "Mar / ESP",
@@ -281,6 +281,7 @@ Loc.add("es", {
 	["quick.notify"] = "Notificaciones", ["quick.notify.desc"] = "Avisos emergentes", ["quick.themes"] = "Temas de interfaz",
 	["perf.excellent"] = "EXCELENTE", ["perf.good"] = "BUENO", ["perf.fair"] = "REGULAR", ["perf.poor"] = "BAJO",
 	["themes.title"] = "TEMAS DE INTERFAZ", ["themes.applied"] = "Tema aplicado", ["themes.imgfail"] = "Imagen no cargó",
+	["themes.kind.image"] = "Con imagen de fondo", ["themes.kind.gradient"] = "Solo degradado",
 	["img.err.nocustom"] = "Sin getcustomasset", ["img.err.download"] = "Falló la descarga", ["img.err.http"] = "Falló la descarga (código %s)",
 	["img.err.notimage"] = "El link no dio una imagen", ["img.err.write"] = "Falló writefile", ["img.err.asset"] = "Falló getcustomasset",
 	["demo.general"] = "Ajustes generales", ["demo.enable"] = "Activar función", ["demo.enable.desc"] = "Interruptor de demostración",
@@ -322,7 +323,7 @@ Loc.add("es", {
 	["mod.loaded"] = "Módulo %s cargado", ["mod.error"] = "Error al cargar el módulo (ver consola)",
 })
 Loc.add("en", {
-	["common.close"] = "Close", ["common.apply"] = "Apply", ["common.open"] = "Open", ["common.copy"] = "Copy", ["common.copied"] = "Copied",
+	["common.open"] = "Open", ["common.copy"] = "Copy", ["common.copied"] = "Copied",
 	["common.test"] = "Test", ["common.on"] = "Enabled", ["common.off"] = "Disabled", ["common.na"] = "N/A", ["common.unknown"] = "Unknown",
 	["ui.choose"] = "Choose", ["ui.search"] = "Search feature...",
 	["tab.home"] = "Home", ["tab.games"] = "Games", ["tab.farm"] = "Farm", ["tab.subfarm"] = "Sub Farm", ["tab.sea"] = "Sea / ESP",
@@ -339,6 +340,7 @@ Loc.add("en", {
 	["quick.notify"] = "Notifications", ["quick.notify.desc"] = "Pop-up alerts", ["quick.themes"] = "Interface Themes",
 	["perf.excellent"] = "EXCELLENT", ["perf.good"] = "GOOD", ["perf.fair"] = "FAIR", ["perf.poor"] = "POOR",
 	["themes.title"] = "INTERFACE THEMES", ["themes.applied"] = "Theme applied", ["themes.imgfail"] = "Image failed to load",
+	["themes.kind.image"] = "With background image", ["themes.kind.gradient"] = "Gradient only",
 	["img.err.nocustom"] = "No getcustomasset", ["img.err.download"] = "Download failed", ["img.err.http"] = "Download failed (code %s)",
 	["img.err.notimage"] = "The link did not return an image", ["img.err.write"] = "writefile failed", ["img.err.asset"] = "getcustomasset failed",
 	["demo.general"] = "General Settings", ["demo.enable"] = "Enable Feature", ["demo.enable.desc"] = "Demonstration toggle",
@@ -689,6 +691,7 @@ local function repaint(t)
 	end
 	kinds.Info[2] = C.Accent
 end
+local themeHooks = {} -- fn(tema) tras aplicar un tema (p. ej. la fila de Ajustes muestra el nombre actual)
 local function applyTheme(id)
 	local t = findTheme(id)
 	Settings.Theme = t.Id
@@ -705,6 +708,7 @@ local function applyTheme(id)
 		tween(shade, { BackgroundTransparency = 1 - t.Overlay }, 0.35)
 		if image == "" and t.Image:match("^https://") then notify("themes.imgfail", imageError, "Error", 8) end
 	end)
+	for _, fn in ipairs(themeHooks) do pcall(fn, t) end
 	save()
 end
 local function preview(parent, t, size, pos)
@@ -713,45 +717,14 @@ local function preview(parent, t, size, pos)
 	local img = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop }, p)
 	task.spawn(function() img.Image = asset(t.Image) end)
 	round(img)
+	local a = Accents[t.Id] -- muestras del acento y del acento secundario (los colores de botones y paneles del tema)
+	if a then
+		for i = 1, 2 do round(box(p, UDim2.fromOffset(9, 9), UDim2.new(1, -34 + i * 12, 1, -14), rgb(a[i])), 5) end
+	end
 	return p, img
 end
-local function openThemes()
-	local panel, width = openModal("themes.title", 520, 380, "palette")
-	local selected = findTheme(Settings.Theme)
-	local big, bigImg = preview(panel, selected, UDim2.new(1, -24, 0, 70), UDim2.fromOffset(12, 40))
-	local bigName = label(big, "  " .. selected.Name, 15, UDim2.fromScale(1, 1), nil, nil, true)
-	bigName.TextStrokeTransparency = 0.4
-	local grid = scroller(panel, UDim2.new(1, -24, 1, -166), UDim2.fromOffset(12, 118))
-	new("UIGridLayout", { CellSize = UDim2.new(1 / (width < 420 and 2 or 4), -7, 0, 78), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
-	pad(grid, 2)
-	local marks = {}
-	for _, t in ipairs(ThemeLibrary) do
-		local card = button(grid, "", UDim2.new(), nil, nil)
-		local outline = line(card, C.Accent)
-		outline.Enabled = t == selected
-		preview(card, t, UDim2.new(1, -8, 1, -26), UDim2.fromOffset(4, 4))
-		label(card, t.Name, 9, UDim2.new(1, -28, 0, 20), UDim2.new(0, 5, 1, -21), nil, true)
-		local tick = icon(card, "check", 13, UDim2.new(1, -20, 1, -19), C.Accent)
-		tick.Visible = t == selected
-		marks[t] = { outline, tick }
-		card.Activated:Connect(function()
-			selected = t
-			for item, m in pairs(marks) do
-				m[1].Enabled = item == t
-				m[2].Visible = item == t
-			end
-			big.UIGradient.Color = ColorSequence.new(t.A, t.B)
-			bigImg.Image = asset(t.Image)
-			bigName.Text = "  " .. t.Name
-		end)
-	end
-	button(panel, "common.close", UDim2.new(0.5, -16, 0, 34), UDim2.new(0, 12, 1, -42), closeModal)
-	button(panel, "common.apply", UDim2.new(0.5, -16, 0, 34), UDim2.new(0.5, 4, 1, -42), function()
-		applyTheme(selected.Id)
-		notify("themes.applied", selected.Name, "Success")
-		closeModal()
-	end, C.Accent)
-end
+local themePicker -- lo define el bloque SELECT MODAL (necesita Core.Modal.select)
+local function openThemes() if themePicker then themePicker() end end
 
 -- 12. COMPONENTS
 local searchable = {}
@@ -1037,7 +1010,8 @@ for _, name in ipairs({ "Farm", "Sub Farm", "Sea / ESP", "Player", "Dungeon", "T
 		action(section(p.right, "demo.actions", "zap"), "demo.demo", "demo.run", function() notify("tab.dungeon", "demo.executed", "Success") end)
 	elseif name == "Misc" then
 		local s = section(p.left, "settings.misc", "settings")
-		action(s, "quick.themes", "common.open", openThemes, { rowIcon = "palette" })
+		local _, themeName = action(s, "quick.themes", findTheme(Settings.Theme).Name, openThemes, { rowIcon = "palette", width = 132 })
+		table.insert(themeHooks, function(t) themeName.Text = t.Name end) -- el boton muestra el tema actual
 		input(s, "settings.text", "settings.text.ph", changed("settings.text.received"))
 		local n = section(p.right, "settings.notify", "bell")
 		for _, kind in ipairs({ "Success", "Warning", "Error", "Info" }) do
@@ -1144,7 +1118,8 @@ local Core = {
 		row = row, toggle = toggle, slider = slider, dropdown = dropdown, input = input, action = action, info = info },
 	Modal = { open = openModal, close = closeModal },
 	Tabs = { show = showTab },
-	Theme = { apply = applyTheme, open = openThemes, list = ThemeLibrary, current = function() return Settings.Theme end },
+	Theme = { apply = applyTheme, open = openThemes, list = ThemeLibrary, current = function() return Settings.Theme end,
+		onChange = function(fn) table.insert(themeHooks, fn) return function() local i = table.find(themeHooks, fn) if i then table.remove(themeHooks, i) end end end },
 	Icons = {},
 	Auth = { tier = "free" }, -- Fase 3 (Key System) establecera "premium" solo tras validar con el backend
 	Modules = { registry = {}, order = {}, active = {}, state = {}, booted = false },
@@ -1594,22 +1569,27 @@ end
 -- <LANGUI:BEGIN>
 do
 	local L = Core.Localization
-	-- o = { title, icon, current, width, onSelect = fn(id), options = { { id, name, desc, badge, icon } } }; title/name/desc pueden ser claves
+	-- o = { title, icon, current, width, onSelect = fn(id), options = { { id, name, desc, badge, icon, preview = fn(parent, size, pos) } } }; title/name/desc pueden ser claves
 	function Core.Modal.select(o)
 		local opts = o.options or {}
-		local panel = openModal(o.title, o.width or 300, 56 + #opts * 54, o.icon)
+		local rowH = 50
+		for _, opt in ipairs(opts) do if opt.preview then rowH = 58 end end -- con vistas previas las tarjetas son mas altas
+		local panel = openModal(o.title, o.width or 300, 56 + #opts * (rowH + 4), o.icon)
 		local items = scroller(panel, UDim2.new(1, -20, 1, -50), UDim2.fromOffset(10, 44))
 		list(items, 4)
 		for _, opt in ipairs(opts) do
 			local selected = opt.id == o.current
-			local card = button(items, "", UDim2.new(1, -4, 0, 50), nil, function()
+			local card = button(items, "", UDim2.new(1, -4, 0, rowH), nil, function()
 				closeModal()
 				if o.onSelect then o.onSelect(opt.id) end
 			end, C.Card)
 			local stroke = line(card, selected and C.Accent or C.Border)
 			stroke.Transparency = selected and 0.1 or 0.75
-			local x = 12
-			if opt.badge then -- insignia con las iniciales (no se inventan iconos)
+			local x, dy = 12, (rowH - 50) / 2
+			if opt.preview then -- miniatura (la dibuja quien llama; un fallo no rompe el modal)
+				pcall(opt.preview, card, UDim2.fromOffset(60, rowH - 16), UDim2.fromOffset(8, 8))
+				x = 76
+			elseif opt.badge then -- insignia con las iniciales (no se inventan iconos)
 				local tag = box(card, UDim2.fromOffset(34, 34), UDim2.fromOffset(8, 8), C.Second)
 				round(tag, 8)
 				label(tag, opt.badge, 11, UDim2.fromScale(1, 1), nil, C.Accent, true).TextXAlignment = Enum.TextXAlignment.Center
@@ -1618,8 +1598,8 @@ do
 				icon(card, opt.icon, 18, UDim2.fromOffset(12, 16), C.Accent)
 				x = 40
 			end
-			label(card, opt.name, 12, UDim2.new(1, -(x + 34), 0, 18), UDim2.fromOffset(x, opt.desc and 8 or 16), nil, true)
-			if opt.desc then label(card, opt.desc, 9, UDim2.new(1, -(x + 34), 0, 14), UDim2.fromOffset(x, 27), C.Muted) end
+			label(card, opt.name, 12, UDim2.new(1, -(x + 34), 0, 18), UDim2.fromOffset(x, (opt.desc and 8 or 16) + dy), nil, true)
+			if opt.desc then label(card, opt.desc, 9, UDim2.new(1, -(x + 34), 0, 14), UDim2.fromOffset(x, 27 + dy), C.Muted) end
 			if selected then icon(card, "check", 16, UDim2.new(1, -28, 0.5, -8), C.Accent) end
 		end
 		return panel
@@ -1638,6 +1618,20 @@ do
 	end, { rowIcon = "globe", desc = "settings.language.desc", width = 112 })
 	L.onChange(function() shown.Text = L.Names[L.Current] end)
 	L.onChange(refreshBrand)
+
+	-- Selector de temas (Fase 6): el mismo Select Modal, con miniatura de cada tema (degradado + imagen + colores de acento)
+	themePicker = function()
+		local options = {}
+		for _, t in ipairs(ThemeLibrary) do
+			local gradientOnly = t.Image == "" or t.Image:match("^ASSET_ID") ~= nil -- sin imagen real todavia: solo degradado
+			table.insert(options, { id = t.Id, name = t.Name, desc = gradientOnly and "themes.kind.gradient" or "themes.kind.image",
+				preview = function(parent, size, pos) preview(parent, t, size, pos) end })
+		end
+		Core.Modal.select({ title = "themes.title", icon = "palette", width = 340, current = Settings.Theme, options = options, onSelect = function(id)
+			applyTheme(id)
+			notify("themes.applied", findTheme(id).Name, "Success")
+		end })
+	end
 end
 -- <LANGUI:END>
 
