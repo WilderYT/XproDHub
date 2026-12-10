@@ -341,6 +341,8 @@ Loc.add("es", {
 	["ks.btn.free"] = "Versión gratis", ["ks.btn.get"] = "Obtener clave", ["ks.btn.enter"] = "Validar clave", ["ks.providers"] = "Elige un proveedor",
 	["ks.prov.lootlabs"] = "LootLabs", ["ks.prov.lootlabs.desc"] = "Completa las tareas y recibe tu clave", ["ks.prov.linkvertise"] = "Linkvertise", ["ks.prov.linkvertise.desc"] = "Sigue el enlace y recupera tu clave",
 	["ks.free.kept"] = "Continúas con la versión gratuita", ["ks.settings"] = "Key System", ["ks.settings.row"] = "Autenticación premium", ["ks.settings.desc"] = "Free sigue disponible sin clave",
+	["ks.load.title"] = "BRAWL EMPIRE", ["ks.load.sub"] = "Universal Core", ["ks.load.interface"] = "Preparando interfaz...", ["ks.load.player"] = "Identificando jugador: %s...",
+	["ks.load.plan"] = "Comprobando plan: %s...", ["ks.load.modules"] = "Cargando módulos...", ["ks.load.ready"] = "¡Listo!",
 })
 Loc.add("en", {
 	["common.open"] = "Open", ["common.copy"] = "Copy", ["common.copied"] = "Copied",
@@ -417,6 +419,8 @@ Loc.add("en", {
 	["ks.btn.free"] = "Free Version", ["ks.btn.get"] = "Get Key", ["ks.btn.enter"] = "Enter Key", ["ks.providers"] = "Choose a provider",
 	["ks.prov.lootlabs"] = "LootLabs", ["ks.prov.lootlabs.desc"] = "Complete the tasks and get your key", ["ks.prov.linkvertise"] = "Linkvertise", ["ks.prov.linkvertise.desc"] = "Follow the link and retrieve your key",
 	["ks.free.kept"] = "Continuing with the free version", ["ks.settings"] = "Key System", ["ks.settings.row"] = "Premium authentication", ["ks.settings.desc"] = "Free stays available without a key",
+	["ks.load.title"] = "BRAWL EMPIRE", ["ks.load.sub"] = "Universal Core", ["ks.load.interface"] = "Preparing interface...", ["ks.load.player"] = "Identifying player: %s...",
+	["ks.load.plan"] = "Checking plan: %s...", ["ks.load.modules"] = "Loading modules...", ["ks.load.ready"] = "Ready!",
 })
 if type(Settings.Language) == "string" and Loc.Languages[Settings.Language] then Loc.Current = Settings.Language end -- idioma guardado (si ya existe)
 -- <LANG:END>
@@ -1743,6 +1747,7 @@ do
 		put(ui.vDiscord, (tostring(Config.Links.Discord or ""):gsub("^https?://", "")))
 		put(ui.vGame, Core.Experience and Core.Experience.Name, "common.na")
 		put(ui.vVersion, Config.Version)
+		ui.shownGame = Core.Experience and Core.Experience.Name
 	end
 	local function renderPlan() -- el indicador sigue a Core.Auth.tier (solo "premium" muestra Premium)
 		if not ui then return end
@@ -1866,7 +1871,7 @@ do
 		if not ui then return end
 		local s = gui.AbsoluteSize
 		local w, h = math.min(590, s.X - 16), math.min(350, s.Y - 16)
-		ui.win.Size, ui.shadow.Size = UDim2.fromOffset(w, h), UDim2.fromOffset(w + 14, h + 14)
+		ui.win.Size, ui.load.Size, ui.shadow.Size = UDim2.fromOffset(w, h), UDim2.fromOffset(w, h), UDim2.fromOffset(w + 14, h + 14)
 		local two = w >= 520
 		local lw = two and math.floor(w * 0.41) or 0
 		ui.left.Visible = two
@@ -1886,6 +1891,25 @@ do
 		u.win = box(u.layer, UDim2.fromOffset(590, 350), UDim2.fromScale(0.5, 0.5), C.Bg, { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 0.06, ClipsDescendants = true, Active = true })
 		round(u.win, 14) line(u.win, C.Accent).Transparency = 0.1
 		u.winScale = new("UIScale", {}, u.win)
+
+		-- Pantalla de carga (aparece al terminar el Key System; despues se muestra el HUD principal)
+		u.load = box(u.layer, UDim2.fromOffset(590, 350), UDim2.fromScale(0.5, 0.5), C.Bg, { AnchorPoint = Vector2.new(0.5, 0.5), ClipsDescendants = true, Active = true, Visible = false })
+		round(u.load, 14) line(u.load, C.Accent).Transparency = 0.1
+		u.loadScale = new("UIScale", {}, u.load)
+		gradient(box(u.load, UDim2.fromScale(1, 1), nil, Color3.new(1, 1, 1)), C.Panel, C.Bg, 35)
+		u.loadArt = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ImageTransparency = 0.5, ScaleType = Enum.ScaleType.Crop, Image = art.Image }, u.load)
+		local lt = label(u.load, "ks.load.title", 34, UDim2.new(1, 0, 0, 44), UDim2.new(0, 0, 0.2, 0), nil, true)
+		lt.FontFace, lt.TextXAlignment = F.BlackItalic, Enum.TextXAlignment.Center
+		gradient(lt, Color3.new(1, 1, 1), C.Pink, 0)
+		local ls = label(u.load, "ks.load.sub", 11, UDim2.new(1, 0, 0, 16), UDim2.new(0, 0, 0.2, 46), C.Muted)
+		ls.TextXAlignment = Enum.TextXAlignment.Center
+		u.loadText = label(u.load, "ks.load.interface", 12, UDim2.new(1, -40, 0, 18), UDim2.new(0, 20, 0.58, 0), nil, true)
+		u.loadText.TextXAlignment = Enum.TextXAlignment.Center
+		u.loadIcon = icon(u.load, "loader_circle", 22, UDim2.new(0.5, -11, 0.58, 28), C.Accent)
+		local track = box(u.load, UDim2.fromOffset(200, 4), UDim2.new(0.5, -100, 0.84, 0), C.Second)
+		round(track, 2)
+		u.loadFill = box(track, UDim2.new(0, 0, 1, 0), nil, C.Accent)
+		round(u.loadFill, 2)
 
 		-- Cabecera: Lock + titulo + plan REAL (Core.Auth.tier) + cerrar
 		icon(u.win, "lock", 20, UDim2.fromOffset(16, 17), C.Accent)
@@ -1990,8 +2014,9 @@ do
 
 		local row = box(u.right, UDim2.new(1, -6, 0, 38))
 		list(row, 8, true)
-		local function mk(key, color, cb)
-			local b = button(row, key, UDim2.new(1 / 3, -6, 1, 0), nil, cb, color)
+		local function mk(key, color, cb, grad)
+			local b = button(row, grad and "" or key, UDim2.new(1 / 3, -6, 1, 0), nil, cb, color)
+			if grad then label(b, key, 12, UDim2.fromScale(1, 1), nil, nil, true).TextXAlignment = Enum.TextXAlignment.Center end -- un UIGradient tambien tiñe el texto del propio boton
 			local sc = new("UIScale", {}, b) -- feedback al pulsar
 			b.MouseButton1Down:Connect(function() tween(sc, { Scale = 0.96 }, 0.08) end)
 			b.MouseButton1Up:Connect(function() tween(sc, { Scale = 1 }, 0.1) end)
@@ -2002,12 +2027,66 @@ do
 		line(bFree, C.Border).Transparency = 0.5
 		u.bGet = mk("ks.btn.get", C.Second, function() if popup then closePopup() else openPopup(u.bGet) end end)
 		line(u.bGet, C.Accent).Transparency = 0.3
-		u.bEnter = mk("ks.btn.enter", Color3.new(1, 1, 1), function() KS.submit(u.input.Text) end)
+		u.bEnter = mk("ks.btn.enter", Color3.new(1, 1, 1), function() KS.submit(u.input.Text) end, true)
 		gradient(u.bEnter, C.Accent, C.Pink)
 
-		connect(RunService.RenderStepped, function() if u.spin and KS.visible then u.sIcon.Rotation = (os.clock() * 360) % 360 end end)
+		connect(RunService.RenderStepped, function()
+			if not (KS.visible or KS.loading) then return end
+			local angle = (os.clock() * 360) % 360
+			if u.spin then u.sIcon.Rotation = angle end
+			if KS.loading then u.loadIcon.Rotation = angle end
+			if KS.visible and (Core.Experience and Core.Experience.Name) ~= u.shownGame then renderInfo() end -- el nombre llega despues de abrir
+		end)
 		connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function() if KS.visible then closePopup() layout() end end)
 		Core.Modules.onChange(function() if KS.visible then renderInfo() end end) -- el nombre de la experiencia llega despues
+	end
+
+	local function reveal() -- el HUD principal aparece solo cuando termina la carga
+		main.Visible = true
+		main.Size = UDim2.fromOffset(fullSize.X.Offset * 0.85, fullSize.Y.Offset * 0.85)
+		tween(main, { Size = fullSize }, 0.3)
+		notify("Brawl Empire", "notify.loaded", "Success")
+	end
+	local function runBoot()
+		if not KS.onFinish then return end
+		local ok, err = pcall(KS.onFinish)
+		if not ok then warn("[BrawlEmpire] carga de modulos: " .. tostring(err)) end
+	end
+	-- Primera entrada: el HUD principal permanece oculto hasta que el usuario sale del Key System (Free o, en la etapa F, Premium)
+	function KS.gate(onFinish) KS.gating, KS.onFinish, KS.trace = true, onFinish, {} end
+	function KS.finish()
+		if KS.loading or not KS.gating then return end
+		KS.gating, KS.loading = false, true
+		closePopup()
+		local u = ui
+		if not (u and KS.visible) then runBoot() reveal() KS.loading = false return end
+		u.input.Text = ""
+		u.loadArt.Image = art.Image
+		u.load.Visible, u.win.Visible = true, false
+		u.loadScale.Scale = 0.94
+		tween(u.loadScale, { Scale = 1 }, 0.22)
+		task.spawn(function()
+			local plan = Loc.T(Auth.tier == "premium" and "ks.plan.premium" or "ks.plan.free")
+			local steps = { { "ks.load.interface" }, { "ks.load.player", player.DisplayName }, { "ks.load.plan", plan }, { "ks.load.modules", nil, runBoot }, { "ks.load.ready" } }
+			local ok, err = pcall(function()
+				for i, st in ipairs(steps) do
+					Loc.bind(u.loadText, st[1], st[2])
+					table.insert(KS.trace, u.loadText.Text)
+					u.loadText.TextTransparency = 1
+					tween(u.loadText, { TextTransparency = 0 }, 0.2)
+					tween(u.loadFill, { Size = UDim2.new(i / #steps, 0, 1, 0) }, 0.3)
+					if st[3] then st[3]() end
+					task.wait(0.5)
+				end
+			end)
+			if not ok then warn("[BrawlEmpire] pantalla de carga: " .. tostring(err)) end
+			tween(u.layer, { BackgroundTransparency = 1 }, 0.25)
+			tween(u.loadScale, { Scale = 1.04 }, 0.25)
+			task.wait(0.25)
+			u.layer.Visible, u.load.Visible, u.win.Visible = false, false, true
+			KS.visible, KS.loading = false, false
+			reveal()
+		end)
 	end
 
 	function KS.open()
@@ -2017,6 +2096,7 @@ do
 				if ui and ui.layer then ui.layer:Destroy() end
 				ui = nil
 				warn("[BrawlEmpire] KeySystem: no se pudo crear la ventana: " .. tostring(err))
+				if KS.gating then KS.finish() end -- sin ventana, el hub arranca igual (Free nunca queda bloqueado)
 				return
 			end
 		end
@@ -2032,6 +2112,7 @@ do
 		tween(ui.shadowScale, { Scale = 1 }, 0.28)
 	end
 	function KS.close()
+		if KS.gating then KS.finish() return end -- en la primera entrada, cerrar = seguir con la version gratuita
 		if not (ui and KS.visible) then return end
 		KS.visible = false
 		closePopup()
@@ -2090,8 +2171,15 @@ relayout()
 applyTheme(Settings.Theme)
 refreshBrand()
 showTab("Home")
-Core.Modules.boot() -- carga los modulos registrados que coincidan con esta experiencia
-main.Size = UDim2.fromOffset(fullSize.X.Offset * 0.85, fullSize.Y.Offset * 0.85)
-tween(main, { Size = fullSize }, 0.3)
-notify("Brawl Empire", "notify.loaded", "Success")
-if Config.KeySystem.ShowOnStart and Core.Auth.tier ~= "premium" then Core.KeySystem.open() end -- Fase 7: la ventana se ofrece al iniciar; "Versión gratis" la cierra y nunca depende del servicio
+if Config.KeySystem.ShowOnStart and Core.Auth.tier ~= "premium" then
+	-- Fase 7: el Key System es lo primero que se ve; el HUD principal sigue oculto hasta salir de el (Free nunca depende del servicio).
+	-- Al salir: pantalla de carga (aqui se cargan los modulos) y despues aparece el HUD.
+	main.Visible = false
+	Core.KeySystem.gate(function() Core.Modules.boot() end)
+	Core.KeySystem.open()
+else
+	Core.Modules.boot() -- carga los modulos registrados que coincidan con esta experiencia
+	main.Size = UDim2.fromOffset(fullSize.X.Offset * 0.85, fullSize.Y.Offset * 0.85)
+	tween(main, { Size = fullSize }, 0.3)
+	notify("Brawl Empire", "notify.loaded", "Success")
+end
