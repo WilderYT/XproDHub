@@ -2158,8 +2158,15 @@ do
 		tween(ui.winScale, { Scale = 1 }, 0.28)
 		tween(ui.shadowScale, { Scale = 1 }, 0.28)
 	end
+	function KS.quit() -- cierre TOTAL del hub (X en la primera entrada): no carga modulos ni muestra el HUD
+		if KS.loading then return end
+		KS.gating, KS.visible = false, false
+		closePopup()
+		if ui then ui.input.Text = "" end -- la clave escrita nunca se conserva
+		gui:Destroy() -- mismo cierre que la X de la pildora: desconecta todo y restaura la iluminacion
+	end
 	function KS.close()
-		if KS.gating then KS.finish() return end -- en la primera entrada, cerrar = seguir con la version gratuita
+		if KS.gating then KS.quit() return end -- en la primera entrada, la X cierra el hub entero (Free solo con "Version Free")
 		if not (ui and KS.visible) then return end
 		KS.visible = false
 		closePopup()
@@ -2169,7 +2176,7 @@ do
 		task.delay(0.2, function() if ui and not KS.visible then ui.layer.Visible = false end end)
 	end
 	function KS.free() -- la version gratuita nunca depende del servicio
-		KS.close()
+		if KS.gating then KS.finish() else KS.close() end -- primera entrada: carga y HUD en Free
 		notify("Brawl Empire", "ks.free.kept", "Info")
 	end
 	function KS.preview(state) -- SOLO VISUAL: muestra un estado con la insignia DEMO; no toca Core.Auth.state ni tier ni activa nada
