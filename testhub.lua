@@ -18,7 +18,7 @@ local Config = {
 	File = "BrawlEmpire.json",
 	Logo = "https://i.imgur.com/Nd5iGsQ.png",
 	Links = { Discord = "", TikTok = "" }, -- pon tus enlaces
-	KeySystem = { Url = "", ShowOnStart = true, Timeout = 10 }, -- Url: servicio de claves (backend). Vacia = autenticacion premium NO disponible (Free funciona igual). Nunca pongas secretos aqui
+	KeySystem = { Url = "", ShowOnStart = true, Timeout = 10, ExtraButtons = false }, -- Url: servicio de claves (backend). Vacia = autenticacion premium NO disponible (Free funciona igual). Nunca pongas secretos aqui
 	ExposeCore = true, -- true: publica Core en getgenv().BrawlEmpire para cargar modulos desde archivos externos (false si todo va en este archivo)
 }
 local function rgb(hex) return Color3.fromHex(hex) end
@@ -338,7 +338,7 @@ Loc.add("es", {
 	["ks.detail.demo"] = "Vista de demostración: no es un resultado real.", ["ks.demo"] = "DEMO",
 	["ks.input.placeholder"] = "Introduce tu clave premium...", ["ks.input.copied"] = "Clave copiada", ["ks.clipboard.none"] = "Tu executor no permite usar el portapapeles",
 	["ks.privacy"] = "Solo se envían tu clave y tu userId al servicio de validación. No se recopila IP, HWID ni datos del executor.",
-	["ks.btn.free"] = "Versión gratis", ["ks.btn.get"] = "Obtener clave", ["ks.btn.enter"] = "Validar clave", ["ks.providers"] = "Elige un proveedor",
+	["ks.btn.free"] = "Versión Free", ["ks.btn.get"] = "Obtener clave", ["ks.btn.enter"] = "Validar", ["ks.providers"] = "Elige un proveedor",
 	["ks.prov.lootlabs"] = "LootLabs", ["ks.prov.lootlabs.desc"] = "Completa las tareas y recibe tu clave", ["ks.prov.linkvertise"] = "Linkvertise", ["ks.prov.linkvertise.desc"] = "Sigue el enlace y recupera tu clave",
 	["ks.free.kept"] = "Continúas con la versión gratuita", ["ks.settings"] = "Key System", ["ks.settings.row"] = "Autenticación premium", ["ks.settings.desc"] = "Free sigue disponible sin clave",
 	["ks.load.title"] = "BRAWL EMPIRE", ["ks.load.sub"] = "Universal Core", ["ks.load.interface"] = "Preparando interfaz...", ["ks.load.player"] = "Identificando jugador: %s...",
@@ -1681,9 +1681,9 @@ end
 -- Core.Auth.tier NO cambia aqui (lo hara Core.Auth tras una respuesta real del backend, Etapa F). KS.preview() es solo una vista "DEMO".
 -- <KEYSYSTEM:BEGIN>
 do
-	local KS, Auth, cfg = { visible = false, provider = nil }, Core.Auth, Config.KeySystem
+	local KS, Auth, cfg = { visible = false, provider = nil, popupDebounce = 0.25 }, Core.Auth, Config.KeySystem
 	Core.KeySystem = KS
-	local ui, popup, busy -- ventana (se crea al abrir por primera vez), selector de proveedores abierto, autenticando
+	local ui, popup, busy, lastPopupClose = nil, nil, nil, -math.huge -- ventana (se crea al abrir por primera vez), selector de proveedores abierto, autenticando
 
 	-- Estados de Core.Auth.state: icono + color + textos (claves de idioma). El color se resuelve al pintar (sigue al tema).
 	local STATES = {
@@ -1764,6 +1764,11 @@ do
 		local col = C[s.color]
 		Loc.bind(ui.sTitle, s.title)
 		Loc.bind(ui.sDetail, demo and "ks.detail.demo" or detail or s.detail)
+		local detailed = demo == true or (state ~= "Ready" and state ~= "Authenticating") -- el estado normal ocupa una sola linea
+		local hgt = detailed and 64 or 36
+		tween(ui.st, { Size = UDim2.new(1, -6, 0, hgt) }, 0.15)
+		ui.sTitle.Position, ui.sDetail.Visible = UDim2.fromOffset(46, detailed and 7 or 9), detailed
+		ui.sBar.Size = UDim2.fromOffset(3, hgt - 16)
 		ui.sIcon.Image = iconAsset(s.icon) or ""
 		ui.sIcon.Rotation = 0
 		tween(ui.sIcon, { ImageColor3 = col }, 0.2)
@@ -1788,7 +1793,7 @@ do
 	local function closePopup()
 		if not popup then return end
 		local p = popup
-		popup = nil
+		popup, lastPopupClose = nil, os.clock()
 		tween(p.scale, { Scale = 0.92 }, 0.1)
 		task.delay(0.1, function() p.catcher:Destroy() end)
 	end
@@ -1798,7 +1803,7 @@ do
 		closePopup()
 		local providers = Providers.list()
 		local pw, ph = 214, 36 + #providers * 52
-		local catcher = new("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 3 }, ui.layer)
+		local catcher = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Active = false, ZIndex = 3 }, ui.layer) -- Active=false: detecta el toque fuera sin bloquear el juego
 		local frame = box(catcher, UDim2.fromOffset(pw, ph), nil, C.Panel, { ZIndex = 4, Active = true })
 		local la, aa, as = ui.layer.AbsolutePosition, anchor.AbsolutePosition, anchor.AbsoluteSize
 		local x = math.clamp(aa.X - la.X + as.X / 2 - pw / 2, 8, math.max(8, ui.layer.AbsoluteSize.X - pw - 8))
@@ -1829,7 +1834,10 @@ do
 			b.MouseEnter:Connect(function() tween(st, { Transparency = 0.1 }, 0.1) end)
 			b.MouseLeave:Connect(function() tween(st, { Transparency = selected and 0.1 or 0.75 }, 0.1) end)
 		end
-		catcher.Activated:Connect(closePopup)
+		catcher.InputBegan:Connect(function(input)
+			local t = input.UserInputType
+			if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then closePopup() end
+		end)
 		popup = { catcher = catcher, scale = scale }
 	end
 
@@ -1859,126 +1867,158 @@ do
 		return false
 	end
 
-	local function card(parent, titleKey, size) -- tarjeta con titulo y subrayado violeta
+	local function card(parent, titleKey, size) -- tarjeta con titulo y subrayado
 		local c = box(parent, size, nil, C.Second, { BackgroundTransparency = 0.25 })
 		round(c, 10) line(c, C.Accent).Transparency = 0.45
-		label(c, titleKey, 11, UDim2.new(1, -24, 0, 22), UDim2.fromOffset(12, 6), C.Accent, true)
-		box(c, UDim2.new(1, -24, 0, 1), UDim2.fromOffset(12, 30), C.Accent, { BackgroundTransparency = 0.6 })
+		label(c, titleKey, 11, UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, 5), C.Accent, true)
+		box(c, UDim2.new(1, -24, 0, 1), UDim2.fromOffset(12, 26), C.Accent, { BackgroundTransparency = 0.6 })
 		return c
 	end
 
-	local function layout() -- 590x350 en escritorio; en pantallas estrechas solo se muestra el panel derecho (lo esencial) y todo hace scroll
+	-- Ventana compacta (~52% del ancho y ~62% del alto de la pantalla): deja libres la barra de items y los controles tactiles.
+	-- En pantallas muy estrechas solo se muestra el panel derecho (lo esencial) y todo hace scroll.
+	local function layout()
 		if not ui then return end
 		local s = gui.AbsoluteSize
-		local w, h = math.min(590, s.X - 16), math.min(350, s.Y - 16)
-		ui.win.Size, ui.load.Size, ui.shadow.Size = UDim2.fromOffset(w, h), UDim2.fromOffset(w, h), UDim2.fromOffset(w + 14, h + 14)
-		local two = w >= 520
-		local lw = two and math.floor(w * 0.41) or 0
+		local w = math.min(math.max(440, math.floor(s.X * 0.52)), 540, s.X - 16)
+		local h = math.min(math.max(262, math.floor(s.Y * 0.62)), 300, s.Y - 16)
+		ui.w, ui.h = w, h
+		ui.root.Size, ui.win.Size, ui.load.Size, ui.shadow.Size = UDim2.fromOffset(w, h), UDim2.fromOffset(w, h), UDim2.fromOffset(w, h), UDim2.fromOffset(w + 14, h + 14)
+		local two = w >= 440
+		local lw = two and math.floor(w * 0.38) or 0
 		ui.left.Visible = two
-		ui.left.Size, ui.left.Position = UDim2.new(0, lw - 18, 1, -68), UDim2.fromOffset(12, 62)
-		local rx = two and lw + 6 or 12
-		ui.right.Size, ui.right.Position = UDim2.new(1, -(rx + 12), 1, -68), UDim2.fromOffset(rx, 62)
+		ui.left.Size, ui.left.Position = UDim2.new(0, lw - 14, 1, -54), UDim2.fromOffset(10, 48)
+		local rx = two and lw + 2 or 10
+		ui.right.Size, ui.right.Position = UDim2.new(1, -(rx + 10), 1, -54), UDim2.fromOffset(rx, 48)
 	end
 
 	local function build()
 		if ui then return end
-		local u = {}
+		local u = { dx = 0, dy = 0 }
 		ui = u
-		u.layer = new("TextButton", { Name = "KeySystem", Text = "", AutoButtonColor = false, Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, ZIndex = 15, Visible = false }, gui)
-		u.shadow = box(u.layer, UDim2.fromOffset(604, 364), UDim2.fromScale(0.5, 0.5), Color3.new(), { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 0.65 })
+		-- Sin fondo oscuro ni captura de entrada: solo la ventana (Active) intercepta toques; el resto de la pantalla sigue siendo del juego
+		u.layer = new("Frame", { Name = "KeySystem", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Active = false, ZIndex = 15, Visible = false }, gui)
+		u.root = box(u.layer, UDim2.fromOffset(487, 268), UDim2.fromScale(0.5, 0.5), Color3.new(), { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1 }) -- contenedor que se arrastra
+		u.shadow = box(u.root, UDim2.fromOffset(501, 282), UDim2.fromScale(0.5, 0.5), Color3.new(), { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 0.65 })
 		round(u.shadow, 22)
 		u.shadowScale = new("UIScale", {}, u.shadow)
-		u.win = box(u.layer, UDim2.fromOffset(590, 350), UDim2.fromScale(0.5, 0.5), C.Bg, { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 0.06, ClipsDescendants = true, Active = true })
+		u.win = box(u.root, UDim2.fromOffset(487, 268), UDim2.fromScale(0.5, 0.5), C.Bg, { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 0.06, ClipsDescendants = true, Active = true })
 		round(u.win, 14) line(u.win, C.Accent).Transparency = 0.1
 		u.winScale = new("UIScale", {}, u.win)
 
 		-- Pantalla de carga (aparece al terminar el Key System; despues se muestra el HUD principal)
-		u.load = box(u.layer, UDim2.fromOffset(590, 350), UDim2.fromScale(0.5, 0.5), C.Bg, { AnchorPoint = Vector2.new(0.5, 0.5), ClipsDescendants = true, Active = true, Visible = false })
+		u.load = box(u.root, UDim2.fromOffset(487, 268), UDim2.fromScale(0.5, 0.5), C.Bg, { AnchorPoint = Vector2.new(0.5, 0.5), ClipsDescendants = true, Active = true, Visible = false })
 		round(u.load, 14) line(u.load, C.Accent).Transparency = 0.1
 		u.loadScale = new("UIScale", {}, u.load)
 		gradient(box(u.load, UDim2.fromScale(1, 1), nil, Color3.new(1, 1, 1)), C.Panel, C.Bg, 35)
 		u.loadArt = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ImageTransparency = 0.5, ScaleType = Enum.ScaleType.Crop, Image = art.Image }, u.load)
-		local lt = label(u.load, "ks.load.title", 34, UDim2.new(1, 0, 0, 44), UDim2.new(0, 0, 0.2, 0), nil, true)
+		local lt = label(u.load, "ks.load.title", 30, UDim2.new(1, 0, 0, 40), UDim2.new(0, 0, 0.18, 0), nil, true)
 		lt.FontFace, lt.TextXAlignment = F.BlackItalic, Enum.TextXAlignment.Center
 		gradient(lt, Color3.new(1, 1, 1), C.Pink, 0)
-		local ls = label(u.load, "ks.load.sub", 11, UDim2.new(1, 0, 0, 16), UDim2.new(0, 0, 0.2, 46), C.Muted)
+		local ls = label(u.load, "ks.load.sub", 11, UDim2.new(1, 0, 0, 16), UDim2.new(0, 0, 0.18, 42), C.Muted)
 		ls.TextXAlignment = Enum.TextXAlignment.Center
-		u.loadText = label(u.load, "ks.load.interface", 12, UDim2.new(1, -40, 0, 18), UDim2.new(0, 20, 0.58, 0), nil, true)
+		u.loadText = label(u.load, "ks.load.interface", 12, UDim2.new(1, -40, 0, 18), UDim2.new(0, 20, 0.56, 0), nil, true)
 		u.loadText.TextXAlignment = Enum.TextXAlignment.Center
-		u.loadIcon = icon(u.load, "loader_circle", 22, UDim2.new(0.5, -11, 0.58, 28), C.Accent)
-		local track = box(u.load, UDim2.fromOffset(200, 4), UDim2.new(0.5, -100, 0.84, 0), C.Second)
+		u.loadIcon = icon(u.load, "loader_circle", 22, UDim2.new(0.5, -11, 0.56, 26), C.Accent)
+		local track = box(u.load, UDim2.fromOffset(180, 4), UDim2.new(0.5, -90, 0.84, 0), C.Second)
 		round(track, 2)
 		u.loadFill = box(track, UDim2.new(0, 0, 1, 0), nil, C.Accent)
 		round(u.loadFill, 2)
 
-		-- Cabecera: Lock + titulo + plan REAL (Core.Auth.tier) + cerrar
-		icon(u.win, "lock", 20, UDim2.fromOffset(16, 17), C.Accent)
-		label(u.win, "ks.title", 13, UDim2.new(1, -210, 0, 54), UDim2.fromOffset(46, 0), nil, true)
-		u.plan = box(u.win, UDim2.fromOffset(92, 26), UDim2.new(1, -150, 0, 14), C.Green, { BackgroundTransparency = 0.88 })
+		-- Cabecera (44 px, es el asa para arrastrar): Lock + titulo + plan REAL (Core.Auth.tier) + cerrar
+		u.drag = new("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, Active = true }, u.win)
+		icon(u.win, "lock", 20, UDim2.fromOffset(14, 12), C.Accent)
+		label(u.win, "ks.title", 13, UDim2.new(1, -190, 0, 44), UDim2.fromOffset(44, 0), nil, true)
+		u.plan = box(u.win, UDim2.fromOffset(84, 24), UDim2.new(1, -134, 0, 10), C.Green, { BackgroundTransparency = 0.88 })
 		round(u.plan, 8)
 		u.planStroke = line(u.plan, C.Green)
 		u.planStroke.Transparency = 0.2
-		u.planText = label(u.plan, "ks.plan.free", 11, UDim2.fromScale(1, 1), nil, C.Green, true)
+		u.planText = label(u.plan, "ks.plan.free", 10, UDim2.fromScale(1, 1), nil, C.Green, true)
 		u.planText.TextXAlignment = Enum.TextXAlignment.Center
-		iconButton(u.win, "x", UDim2.fromOffset(32, 32), UDim2.new(1, -44, 0, 11), function() KS.close() end, C.Second, 14)
-		box(u.win, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, 54), C.Accent, { BackgroundTransparency = 0.7 })
+		iconButton(u.win, "x", UDim2.fromOffset(30, 30), UDim2.new(1, -40, 0, 7), function() KS.close() end, C.Second, 14)
+		box(u.win, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, 44), C.Accent, { BackgroundTransparency = 0.7 })
 
-		u.left = scroller(u.win, UDim2.fromOffset(200, 200), UDim2.fromOffset(12, 62))
-		u.right = scroller(u.win, UDim2.fromOffset(300, 200), UDim2.fromOffset(220, 62))
-		list(u.left, 8) list(u.right, 8)
+		-- Arrastrar la ventana (tactil y raton) desde la cabecera, por toda la pantalla
+		local dragging, d0, p0
+		u.drag.InputBegan:Connect(function(input)
+			local t = input.UserInputType
+			if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+			dragging, d0, p0 = true, { x = input.Position.X, y = input.Position.Y }, { x = u.dx, y = u.dy }
+			closePopup()
+		end)
+		connect(UIS.InputChanged, function(input)
+			if not dragging then return end
+			local t = input.UserInputType
+			if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.Touch then return end
+			local sz = gui.AbsoluteSize
+			u.dx = math.clamp(p0.x + input.Position.X - d0.x, -sz.X / 2 + 60, sz.X / 2 - 60) -- la ventana nunca sale entera de la pantalla
+			u.dy = math.clamp(p0.y + input.Position.Y - d0.y, -sz.Y / 2 + 30, sz.Y / 2 - 30)
+			u.root.Position = UDim2.new(0.5, u.dx, 0.5, u.dy)
+		end)
+		connect(UIS.InputEnded, function(input)
+			local t = input.UserInputType
+			if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then dragging = false end
+		end)
+
+		u.left = scroller(u.win, UDim2.fromOffset(180, 200), UDim2.fromOffset(10, 48))
+		u.right = scroller(u.win, UDim2.fromOffset(260, 200), UDim2.fromOffset(190, 48))
+		list(u.left, 6) list(u.right, 6)
 
 		-- Panel izquierdo: INFORMATION (desde la configuracion central) + USER PROFILE (datos publicos del jugador)
-		local info = card(u.left, "ks.info", UDim2.new(1, -6, 0, 112))
+		local info = card(u.left, "ks.info", UDim2.new(1, -6, 0, 88))
 		local function infoRow(y, key)
-			label(info, key, 10, UDim2.fromOffset(64, 16), UDim2.fromOffset(12, y), C.Accent, true)
-			return label(info, "", 10, UDim2.new(1, -92, 0, 16), UDim2.fromOffset(80, y), C.Text)
+			label(info, key, 10, UDim2.fromOffset(52, 16), UDim2.fromOffset(12, y), C.Accent, true)
+			return label(info, "", 10, UDim2.new(1, -76, 0, 16), UDim2.fromOffset(66, y), C.Text)
 		end
-		u.vDiscord, u.vGame, u.vVersion = infoRow(40, "ks.discord"), infoRow(62, "ks.game"), infoRow(84, "ks.version")
-		local prof = card(u.left, "ks.profile", UDim2.new(1, -6, 0, 172))
-		local av = new("ImageLabel", { Size = UDim2.fromOffset(64, 64), Position = UDim2.new(0.5, -32, 0, 40), BackgroundColor3 = C.Panel, ScaleType = Enum.ScaleType.Crop }, prof)
-		round(av, 32) line(av, C.Accent).Transparency = 0.1
+		u.vDiscord, u.vGame, u.vVersion = infoRow(32, "ks.discord"), infoRow(48, "ks.game"), infoRow(64, "ks.version")
+		local prof = card(u.left, "ks.profile", UDim2.new(1, -6, 0, 122))
+		local av = new("ImageLabel", { Size = UDim2.fromOffset(40, 40), Position = UDim2.new(0.5, -20, 0, 32), BackgroundColor3 = C.Panel, ScaleType = Enum.ScaleType.Crop }, prof)
+		round(av, 20) line(av, C.Accent).Transparency = 0.1
 		task.spawn(function()
 			local ok, url = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
 			if ok and av.Parent then av.Image = url end
 		end)
 		local function centered(lbl) lbl.TextXAlignment = Enum.TextXAlignment.Center return lbl end
-		centered(label(prof, player.DisplayName, 13, UDim2.new(1, -24, 0, 18), UDim2.fromOffset(12, 110), nil, true))
-		centered(label(prof, "@" .. player.Name, 10, UDim2.new(1, -24, 0, 14), UDim2.fromOffset(12, 128), C.Muted))
-		centered(Loc.bind(label(prof, "", 9, UDim2.new(1, -24, 0, 14), UDim2.fromOffset(12, 146), C.Pink), "home.dev", Config.Developer))
+		centered(label(prof, player.DisplayName, 12, UDim2.new(1, -24, 0, 16), UDim2.fromOffset(12, 76), nil, true))
+		centered(label(prof, "@" .. player.Name, 9, UDim2.new(1, -24, 0, 12), UDim2.fromOffset(12, 92), C.Muted))
+		centered(Loc.bind(label(prof, "", 9, UDim2.new(1, -24, 0, 12), UDim2.fromOffset(12, 104), C.Pink), "home.dev", Config.Developer))
 
-		-- Panel derecho: tarjeta Freemium, estado, clave, aviso de privacidad, botones
-		local free = box(u.right, UDim2.new(1, -6, 0, 54), nil, C.Second, { BackgroundTransparency = 0.25 })
+		-- Panel derecho: tarjeta Freemium, estado (1 linea), clave, aviso de privacidad, botones
+		local free = box(u.right, UDim2.new(1, -6, 0, 46), nil, C.Second, { BackgroundTransparency = 0.25 })
 		round(free, 10) line(free, C.Green).Transparency = 0.45
-		round(box(free, UDim2.fromOffset(3, 30), UDim2.fromOffset(9, 12), C.Green), 2)
-		local ft = label(free, "ks.free.info", 11, UDim2.new(1, -34, 1, -12), UDim2.fromOffset(22, 6), C.Green)
+		round(box(free, UDim2.fromOffset(3, 26), UDim2.fromOffset(9, 10), C.Green), 2)
+		local ft = label(free, "ks.free.info", 10, UDim2.new(1, -34, 1, -8), UDim2.fromOffset(22, 4), C.Green)
 		ft.TextWrapped, ft.TextTruncate = true, Enum.TextTruncate.None
 
-		local st = box(u.right, UDim2.new(1, -6, 0, 58), nil, C.Second, { BackgroundTransparency = 0.25 })
+		local st = box(u.right, UDim2.new(1, -6, 0, 36), nil, C.Second, { BackgroundTransparency = 0.25 })
+		u.st = st
 		round(st, 10)
 		u.sStroke = line(st, C.Accent)
 		u.sStroke.Transparency = 0.2
 		u.sScale = new("UIScale", {}, st)
-		u.sBar = box(st, UDim2.fromOffset(3, 34), UDim2.fromOffset(9, 12), C.Accent)
+		u.sBar = box(st, UDim2.fromOffset(3, 20), UDim2.fromOffset(9, 8), C.Accent)
 		round(u.sBar, 2)
-		u.sIcon = icon(st, "lock", 18, UDim2.fromOffset(22, 9), C.Accent)
-		u.sTitle = label(st, "ks.state.ready", 12, UDim2.new(1, -118, 0, 18), UDim2.fromOffset(48, 8), nil, true)
-		u.sDetail = label(st, "", 9, UDim2.new(1, -62, 0, 26), UDim2.fromOffset(48, 28), C.Muted)
-		u.sDetail.TextWrapped, u.sDetail.TextTruncate, u.sDetail.TextYAlignment = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
-		u.demo = box(st, UDim2.fromOffset(52, 16), UDim2.new(1, -62, 0, 8), C.Yellow, { BackgroundTransparency = 0.8, Visible = false })
+		u.sIcon = icon(st, "lock", 16, UDim2.fromOffset(22, 9), C.Accent)
+		u.sTitle = label(st, "ks.state.ready", 12, UDim2.new(1, -118, 0, 18), UDim2.fromOffset(46, 9), nil, true)
+		u.sDetail = label(st, "", 9, UDim2.new(1, -62, 0, 32), UDim2.fromOffset(46, 28), C.Muted)
+		u.sDetail.TextWrapped, u.sDetail.TextTruncate, u.sDetail.TextYAlignment, u.sDetail.Visible = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top, false
+		u.demo = box(st, UDim2.fromOffset(46, 14), UDim2.new(1, -56, 0, 6), C.Yellow, { BackgroundTransparency = 0.8, Visible = false })
 		round(u.demo, 6)
 		centered(label(u.demo, "ks.demo", 8, UDim2.fromScale(1, 1), nil, C.Yellow, true))
 
-		local inp = box(u.right, UDim2.new(1, -6, 0, 40), nil, C.Panel, { BackgroundTransparency = 0.1 })
+		-- Campo de clave: limpio por defecto (como la referencia). Config.KeySystem.ExtraButtons = true añade ojo (ocultar) y copiar/pegar
+		local extra = cfg.ExtraButtons == true
+		local canClip = extra and (getclipboard ~= nil or setclipboard ~= nil) -- Copy/Paste solo si el executor lo permite
+		local side = extra and (canClip and 56 or 28) or 8
+		local inp = box(u.right, UDim2.new(1, -6, 0, 34), nil, C.Panel, { BackgroundTransparency = 0.1 })
 		round(inp, 10) line(inp, C.Accent).Transparency = 0.4
-		icon(inp, "key_round", 16, UDim2.fromOffset(12, 12), C.Accent)
-		local canClip = getclipboard ~= nil or setclipboard ~= nil -- el boton Copy/Paste solo existe si el executor lo permite
-		local side = canClip and 64 or 36
-		u.input = new("TextBox", { Text = "", ClearTextOnFocus = false, Size = UDim2.new(1, -(36 + side), 1, 0), Position = UDim2.fromOffset(36, 0), BackgroundTransparency = 1,
-			TextColor3 = C.Text, PlaceholderColor3 = C.Muted, TextSize = 12, FontFace = F.Medium, TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true }, inp)
+		icon(inp, "key_round", 15, UDim2.fromOffset(10, 9), C.Accent)
+		u.input = new("TextBox", { Text = "", ClearTextOnFocus = false, Size = UDim2.new(1, -(32 + side), 1, 0), Position = UDim2.fromOffset(32, 0), BackgroundTransparency = 1,
+			TextColor3 = C.Text, PlaceholderColor3 = C.Muted, TextSize = 11, FontFace = F.Medium, TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true }, inp)
 		u.input.PlaceholderText = Loc.T("ks.input.placeholder")
 		Loc.track(u.input, "PlaceholderText", "ks.input.placeholder")
-		u.hidden = true
-		u.mask = new("TextLabel", { Text = "", Size = u.input.Size, Position = u.input.Position, BackgroundTransparency = 1, TextColor3 = C.Text, TextSize = 12, FontFace = F.Bold,
+		u.hidden = extra -- sin boton de ojo no se enmascara (no se podria comprobar lo escrito)
+		u.mask = new("TextLabel", { Text = "", Size = u.input.Size, Position = u.input.Position, BackgroundTransparency = 1, TextColor3 = C.Text, TextSize = 11, FontFace = F.Bold,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, inp)
 		local function syncMask() -- oculto: la clave real sigue en el TextBox (invisible) y se muestran puntos
 			local t = u.input.Text
@@ -1988,14 +2028,16 @@ do
 			u.input.TextTransparency = (u.hidden and #t > 0) and 1 or 0
 		end
 		connect(u.input:GetPropertyChangedSignal("Text"), syncMask)
-		local _, eye = iconButton(inp, "eye_off", UDim2.fromOffset(26, 26), UDim2.new(1, -(canClip and 62 or 32), 0.5, -13), function()
-			u.hidden = not u.hidden
-			u.eye.Image = iconAsset(u.hidden and "eye_off" or "eye") or ""
-			syncMask()
-		end, C.Second, 14)
-		u.eye = eye
+		if extra then
+			local _, eye = iconButton(inp, "eye_off", UDim2.fromOffset(22, 22), UDim2.new(1, -(canClip and 52 or 26), 0.5, -11), function()
+				u.hidden = not u.hidden
+				u.eye.Image = iconAsset(u.hidden and "eye_off" or "eye") or ""
+				syncMask()
+			end, C.Second, 13)
+			u.eye = eye
+		end
 		if canClip then
-			iconButton(inp, "copy", UDim2.fromOffset(26, 26), UDim2.new(1, -32, 0.5, -13), function()
+			iconButton(inp, "copy", UDim2.fromOffset(22, 22), UDim2.new(1, -26, 0.5, -11), function()
 				if u.input.Text == "" and getclipboard then -- vacio: pegar
 					local ok, text = pcall(getclipboard)
 					if ok and type(text) == "string" then u.input.Text = (text:gsub("^%s+", ""):gsub("%s+$", "")) end
@@ -2005,18 +2047,19 @@ do
 				else
 					notify("ks.input.placeholder", "ks.clipboard.none", "Warning")
 				end
-			end, C.Second, 14)
+			end, C.Second, 13)
 		end
 		u.input.FocusLost:Connect(function(enter) if enter then KS.submit(u.input.Text) end end)
 
-		local pv = label(u.right, "ks.privacy", 9, UDim2.new(1, -6, 0, 26), nil, C.Muted)
+		local pv = label(u.right, "ks.privacy", 9, UDim2.new(1, -6, 0, 24), nil, C.Muted)
 		pv.TextWrapped, pv.TextTruncate, pv.TextYAlignment = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
 
-		local row = box(u.right, UDim2.new(1, -6, 0, 38))
-		list(row, 8, true)
+		local row = box(u.right, UDim2.new(1, -6, 0, 32))
+		list(row, 6, true)
 		local function mk(key, color, cb, grad)
-			local b = button(row, grad and "" or key, UDim2.new(1 / 3, -6, 1, 0), nil, cb, color)
-			if grad then label(b, key, 12, UDim2.fromScale(1, 1), nil, nil, true).TextXAlignment = Enum.TextXAlignment.Center end -- un UIGradient tambien tiñe el texto del propio boton
+			local b = button(row, grad and "" or key, UDim2.new(1 / 3, -4, 1, 0), nil, cb, color)
+			b.TextSize = 11
+			if grad then label(b, key, 11, UDim2.fromScale(1, 1), nil, nil, true).TextXAlignment = Enum.TextXAlignment.Center end -- un UIGradient tambien tiñe el texto del propio boton
 			local sc = new("UIScale", {}, b) -- feedback al pulsar
 			b.MouseButton1Down:Connect(function() tween(sc, { Scale = 0.96 }, 0.08) end)
 			b.MouseButton1Up:Connect(function() tween(sc, { Scale = 1 }, 0.1) end)
@@ -2025,7 +2068,9 @@ do
 		end
 		local bFree = mk("ks.btn.free", C.Card, function() KS.free() end)
 		line(bFree, C.Border).Transparency = 0.5
-		u.bGet = mk("ks.btn.get", C.Second, function() if popup then closePopup() else openPopup(u.bGet) end end)
+		u.bGet = mk("ks.btn.get", C.Second, function()
+			if popup then closePopup() elseif os.clock() - lastPopupClose > KS.popupDebounce then openPopup(u.bGet) end -- el toque en Get Key ya cerro el selector: no reabrirlo
+		end)
 		line(u.bGet, C.Accent).Transparency = 0.3
 		u.bEnter = mk("ks.btn.enter", Color3.new(1, 1, 1), function() KS.submit(u.input.Text) end, true)
 		gradient(u.bEnter, C.Accent, C.Pink)
@@ -2038,8 +2083,13 @@ do
 			if KS.visible and (Core.Experience and Core.Experience.Name) ~= u.shownGame then renderInfo() end -- el nombre llega despues de abrir
 		end)
 		connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function() if KS.visible then closePopup() layout() end end)
-		Core.Modules.onChange(function() if KS.visible then renderInfo() end end) -- el nombre de la experiencia llega despues
+		Core.Modules.onChange(function() if KS.visible then renderInfo() end end)
 	end
+
+	-- Utilidades de consulta (pruebas y futuras etapas)
+	function KS.size() return ui and ui.w, ui and ui.h end
+	function KS.dragOffset() return ui and ui.dx, ui and ui.dy end
+	function KS.dragHandle() return ui and ui.drag end
 
 	local function reveal() -- el HUD principal aparece solo cuando termina la carga
 		main.Visible = true
@@ -2080,7 +2130,6 @@ do
 				end
 			end)
 			if not ok then warn("[BrawlEmpire] pantalla de carga: " .. tostring(err)) end
-			tween(u.layer, { BackgroundTransparency = 1 }, 0.25)
 			tween(u.loadScale, { Scale = 1.04 }, 0.25)
 			task.wait(0.25)
 			u.layer.Visible, u.load.Visible, u.win.Visible = false, false, true
@@ -2105,9 +2154,7 @@ do
 		KS.visible = true
 		renderInfo() renderPlan() renderState(Auth.state, KS.detail)
 		ui.layer.Visible = true
-		ui.layer.BackgroundTransparency = 1
 		ui.winScale.Scale, ui.shadowScale.Scale = 0.92, 0.92
-		tween(ui.layer, { BackgroundTransparency = 0.4 }, 0.25)
 		tween(ui.winScale, { Scale = 1 }, 0.28)
 		tween(ui.shadowScale, { Scale = 1 }, 0.28)
 	end
@@ -2117,7 +2164,6 @@ do
 		KS.visible = false
 		closePopup()
 		ui.input.Text = "" -- la clave escrita nunca se conserva
-		tween(ui.layer, { BackgroundTransparency = 1 }, 0.2)
 		tween(ui.winScale, { Scale = 0.94 }, 0.2)
 		tween(ui.shadowScale, { Scale = 0.94 }, 0.2)
 		task.delay(0.2, function() if ui and not KS.visible then ui.layer.Visible = false end end)
