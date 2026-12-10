@@ -18,7 +18,7 @@ local Config = {
 	File = "BrawlEmpire.json",
 	Logo = "https://i.imgur.com/Nd5iGsQ.png",
 	Links = { Discord = "", TikTok = "" }, -- pon tus enlaces
-	KeySystem = { Url = "", ShowOnStart = true, Timeout = 10, ExtraButtons = false }, -- Url: servicio de claves (backend). Vacia = autenticacion premium NO disponible (Free funciona igual). Nunca pongas secretos aqui
+	KeySystem = { Url = "https://brawl-empire-api.brawlempire26.workers.dev", ShowOnStart = true, Timeout = 10, ExtraButtons = false }, -- Url: servicio de claves (backend, solo HTTPS; NO es un secreto). Vacia = autenticacion premium NO disponible (Free funciona igual). Opcionales: PollInterval=3, RecheckSeconds=300, PollMaxSeconds=2100, OpenBrowser=true. Nunca pongas secretos aqui
 	ExposeCore = true, -- true: publica Core en getgenv().BrawlEmpire para cargar modulos desde archivos externos (false si todo va en este archivo)
 }
 local function rgb(hex) return Color3.fromHex(hex) end
@@ -333,9 +333,12 @@ Loc.add("es", {
 	["ks.detail.activated"] = "Cuenta Premium · sesión activa.", ["ks.detail.invalid"] = "La clave no es válida.", ["ks.detail.expired"] = "La clave ha caducado. Obtén una nueva.",
 	["ks.detail.connection"] = "No se pudo contactar con el servicio.",
 	["ks.detail.nobackend"] = "Servicio de claves no configurado: Premium aún no está disponible. Free funciona igual.",
-	["ks.detail.pending"] = "Esta conexión aún no está implementada en el cliente. Free funciona igual.",
 	["ks.detail.format"] = "Formato no válido (8-128 caracteres: letras, números, - y _). No se envió nada.",
 	["ks.detail.demo"] = "Vista de demostración: no es un resultado real.", ["ks.demo"] = "DEMO",
+	["ks.detail.creating"] = "Creando sesión de clave...", ["ks.detail.mismatch"] = "Esta clave pertenece a otra cuenta.", ["ks.detail.revoked"] = "La clave fue revocada. Obtén una nueva.",
+	["ks.detail.ratelimited"] = "Demasiados intentos. Espera un momento.", ["ks.detail.provider"] = "Este proveedor aún no está disponible.", ["ks.detail.nohttp"] = "Tu executor no permite peticiones HTTP. Free funciona igual.",
+	["ks.detail.badresponse"] = "Respuesta no válida del servicio. Free funciona igual.", ["ks.detail.timeout"] = "El servicio tardó demasiado en responder.", ["ks.detail.sessionexpired"] = "La sesión caducó antes de completar las tareas. Pulsa Obtener clave otra vez.",
+	["ks.link.copied"] = "Enlace copiado. Pégalo en tu navegador y completa las tareas: Premium se activa solo.", ["ks.link.manual"] = "No se pudo copiar el enlace. Cópialo a mano:", ["ks.session.ended"] = "Tu sesión Premium terminó. Vuelves a Free.",
 	["ks.input.placeholder"] = "Introduce tu clave premium...", ["ks.input.copied"] = "Clave copiada", ["ks.clipboard.none"] = "Tu executor no permite usar el portapapeles",
 	["ks.privacy"] = "Solo se envían tu clave y tu userId al servicio de validación. No se recopila IP, HWID ni datos del executor.",
 	["ks.btn.free"] = "Versión Free", ["ks.btn.get"] = "Obtener clave", ["ks.btn.enter"] = "Validar", ["ks.providers"] = "Elige un proveedor",
@@ -411,9 +414,12 @@ Loc.add("en", {
 	["ks.detail.activated"] = "Premium account · session active.", ["ks.detail.invalid"] = "The key is not valid.", ["ks.detail.expired"] = "The key has expired. Get a new one.",
 	["ks.detail.connection"] = "Could not reach the service.",
 	["ks.detail.nobackend"] = "Key service not configured: Premium is not available yet. Free works as usual.",
-	["ks.detail.pending"] = "This connection is not implemented in the client yet. Free works as usual.",
 	["ks.detail.format"] = "Invalid format (8-128 characters: letters, numbers, - and _). Nothing was sent.",
 	["ks.detail.demo"] = "Demo preview: not a real result.", ["ks.demo"] = "DEMO",
+	["ks.detail.creating"] = "Creating key session...", ["ks.detail.mismatch"] = "This key belongs to another account.", ["ks.detail.revoked"] = "The key was revoked. Get a new one.",
+	["ks.detail.ratelimited"] = "Too many attempts. Wait a moment.", ["ks.detail.provider"] = "This provider is not available yet.", ["ks.detail.nohttp"] = "Your executor does not allow HTTP requests. Free works as usual.",
+	["ks.detail.badresponse"] = "Invalid response from the service. Free works as usual.", ["ks.detail.timeout"] = "The service took too long to respond.", ["ks.detail.sessionexpired"] = "The session expired before the tasks were completed. Press Get Key again.",
+	["ks.link.copied"] = "Link copied. Paste it in your browser and complete the tasks: Premium activates by itself.", ["ks.link.manual"] = "Could not copy the link. Copy it by hand:", ["ks.session.ended"] = "Your Premium session ended. Back to Free.",
 	["ks.input.placeholder"] = "Enter your premium key...", ["ks.input.copied"] = "Key copied", ["ks.clipboard.none"] = "Your executor does not support the clipboard",
 	["ks.privacy"] = "Only your key and your userId are sent to the validation service. No IP, HWID or executor data is collected.",
 	["ks.btn.free"] = "Free Version", ["ks.btn.get"] = "Get Key", ["ks.btn.enter"] = "Enter Key", ["ks.providers"] = "Choose a provider",
@@ -1677,8 +1683,8 @@ end
 -- <LANGUI:END>
 
 -- 18. KEY SYSTEM (Fase 7 - Etapa B: interfaz). Parte del Universal Core, NO de un modulo de juego. Extiende Core.Auth (no crea otro sistema).
--- Etapa B = ventana + selector de proveedores + estados visuales. NO hay backend: ninguna clave se valida y nada se activa;
--- Core.Auth.tier NO cambia aqui (lo hara Core.Auth tras una respuesta real del backend, Etapa F). KS.preview() es solo una vista "DEMO".
+-- Etapa B = ventana + selector + estados. Etapa F = cliente real del backend (net.*): Premium SOLO tras respuesta ok del servidor, via activate(); sin persistencia.
+-- Core.Auth.tier solo cambia en activate()/deactivate(). KS.preview() es solo una vista "DEMO".
 -- <KEYSYSTEM:BEGIN>
 do
 	local KS, Auth, cfg = { visible = false, provider = nil, popupDebounce = 0.25 }, Core.Auth, Config.KeySystem
@@ -1719,13 +1725,170 @@ do
 		for i, id in ipairs(Providers.order) do r[i] = Providers.map[id] end
 		return r
 	end
-	local function unavailable() return nil, (cfg.Url == "" and "nobackend" or "pending") end -- Etapas C-E: aqui ira la llamada real al backend
-	function Providers.createSession(id)
-		if not Providers.map[id] then return nil, "unknown" end
-		return unavailable()
+	-- ===== Cliente del backend (Etapa F) =====
+	-- Sin persistencia: el token vive SOLO en memoria (net.token) y la key escrita nunca se guarda; en cada sesion se vuelve a introducir.
+	-- Se envia solo: key, userId DECLARADO (dato no autenticado), placeId, version y un nonce. Sin HWID, sin IP, sin datos del executor.
+	-- Cualquier fallo (red, timeout, respuesta rara, nonce distinto) = error de conexion: Free nunca se bloquea.
+	local net, sessions = { seq = 0, act = 0 }, {} -- seq: accion en curso (cualquier accion nueva, cerrar o salir la invalida); act: activacion Premium vigente
+	local KNOWN = { ok = true, pending = true, invalid = true, expired = true, revoked = true, mismatch = true, rate_limited = true, bad_request = true, unavailable = true }
+	function net.begin() net.seq = net.seq + 1 return net.seq end
+	function net.base() -- solo HTTPS y host simple; Url vacia = Premium no disponible
+		local u = tostring(cfg.Url or ""):gsub("/+$", "")
+		return u:match("^https://[%w%.%-]+$") and u or nil
 	end
-	function Providers.checkStatus(sessionId) return unavailable() end
-	function Auth.validate(key) return unavailable() end -- devuelve true solo cuando el backend lo confirme (Etapa F); hoy nunca
+	function net.nonce()
+		local ok, g = pcall(function() return HttpService:GenerateGUID(false) end)
+		local n = ok and type(g) == "string" and (g:gsub("[^%w]", "")) or ""
+		while #n < 32 do n = n .. string.format("%x", math.random(0, 15)) end
+		return n:sub(1, 48)
+	end
+	-- Una peticion. Nunca lanza error. Devuelve (envoltorio) o (nil, codigo): nobackend | nohttp | badrequest | timeout | network | badresponse | badnonce.
+	-- Respuesta tardia: si vence el timeout, la peticion se marca "abandoned" y lo que llegue despues se DESCARTA.
+	function net.call(method, path, body, headers)
+		local base = net.base()
+		if not base then return nil, "nobackend" end
+		local send = request or http_request or (syn and syn.request)
+		if type(send) ~= "function" then return nil, "nohttp" end
+		if body and (type(player.UserId) ~= "number" or player.UserId < 1) then return nil, "badrequest" end
+		local nonce, url, payload = net.nonce(), base .. path, nil
+		if body then
+			body.nonce = nonce
+			local okE, enc = pcall(HttpService.JSONEncode, HttpService, body)
+			if not okE then return nil, "badrequest" end
+			payload = enc
+			headers = { ["Content-Type"] = "application/json" } -- el backend rechaza cuerpos que no sean application/json
+		else
+			url = url .. "?nonce=" .. nonce -- el polling lleva el nonce en la query Y el secreto en X-Poll-Secret
+		end
+		local slot = { done = false, abandoned = false }
+		task.spawn(function()
+			local ok, res = pcall(send, { Url = url, Method = method, Headers = headers, Body = payload })
+			if slot.abandoned then return end
+			slot.ok, slot.res, slot.done = ok, res, true
+		end)
+		local t0, limit = os.clock(), tonumber(cfg.Timeout) or 10
+		while not slot.done and os.clock() - t0 < limit do task.wait(0.05) end
+		if not slot.done then slot.abandoned = true return nil, "timeout" end
+		if not slot.ok or type(slot.res) ~= "table" or type(slot.res.Body) ~= "string" then return nil, "network" end
+		local okD, d = pcall(HttpService.JSONDecode, HttpService, slot.res.Body)
+		if not okD or type(d) ~= "table" then return nil, "badresponse" end
+		if d.nonce ~= nonce then return nil, "badnonce" end -- respuesta repetida o ajena
+		if type(d.ok) ~= "boolean" or type(d.status) ~= "string" or not KNOWN[d.status] or d.ok ~= (d.status == "ok" or d.status == "pending") then return nil, "badresponse" end
+		return d
+	end
+	function net.code(env) -- codigo de fallo de un envoltorio ok=false
+		if env.status == "unavailable" then
+			local c = type(env.error) == "table" and env.error.code
+			return (c == "not_implemented" or c == "not_configured") and "provider" or "unavailable"
+		end
+		return env.status
+	end
+	-- codigo -> { estado, detalle }. Los de red nunca tocan el tier: Free sigue igual.
+	net.view = {
+		default = { "ConnectionError", "ks.detail.connection" }, nobackend = { "ConnectionError", "ks.detail.nobackend" }, nohttp = { "ConnectionError", "ks.detail.nohttp" },
+		timeout = { "ConnectionError", "ks.detail.timeout" }, badresponse = { "ConnectionError", "ks.detail.badresponse" }, badnonce = { "ConnectionError", "ks.detail.badresponse" },
+		rate_limited = { "ConnectionError", "ks.detail.ratelimited" }, provider = { "ConnectionError", "ks.detail.provider" },
+		invalid = { "InvalidKey", "ks.detail.invalid" }, mismatch = { "InvalidKey", "ks.detail.mismatch" }, revoked = { "InvalidKey", "ks.detail.revoked" },
+		expired = { "ExpiredKey", "ks.detail.expired" }, sessionexpired = { "ExpiredKey", "ks.detail.sessionexpired" },
+	}
+	function net.fail(code)
+		local v = net.view[code] or net.view.default
+		setState(v[1], v[2])
+		notify(STATES[v[1]].title, v[2], v[1] == "InvalidKey" and "Error" or "Warning")
+	end
+	function net.cancel() -- cerrar / salir / Free / otra accion: lo que estuviera en vuelo ya no puede cambiar nada
+		net.begin()
+		net.busy = nil
+		if Auth.state == "Authenticating" then setState("Ready") end
+	end
+
+	-- UNICO punto de control de Premium: solo estas dos funciones cambian Core.Auth.tier. activate solo se llama tras una respuesta
+	-- ok del backend (Auth.validate o Providers.checkStatus); deactivate al recibir una negativa definitiva o al caducar.
+	local activate, deactivate
+	function net.recheck(act) -- revalida el token EN MEMORIA cada RecheckSeconds; la fecha local nunca basta por si sola
+		task.spawn(function()
+			local every = tonumber(cfg.RecheckSeconds) or 300
+			while act == net.act do
+				local waited = 0
+				while act == net.act and waited < every do task.wait(1) waited = waited + 1 end
+				if act ~= net.act then return end
+				local env = net.call("POST", "/v1/token/check", { token = net.token, userId = player.UserId })
+				if act ~= net.act then return end -- respuesta tardia de una activacion anterior
+				if env and env.ok then
+					local e = type(env.data) == "table" and env.data.expiresAt
+					if type(e) == "number" then net.expiresAt = e end
+				elseif env and (env.status == "invalid" or env.status == "expired" or env.status == "revoked" or env.status == "mismatch") then
+					deactivate(env.status) return
+				elseif net.expiresAt and os.time() >= net.expiresAt then -- sin respuesta valida: se mantiene hasta que caduque
+					deactivate("expired") return
+				end
+			end
+		end)
+	end
+	function activate(token, expiresAt)
+		net.token, net.expiresAt, net.act = token, expiresAt, net.act + 1
+		Auth.tier = "premium" -- unico lugar donde el tier pasa a premium
+		setState("Activated")
+		pcall(Core.Modules.resolve) -- carga los modulos Premium que ahora esten permitidos
+		net.recheck(net.act)
+	end
+	function deactivate(code)
+		net.token, net.expiresAt, net.act = nil, nil, net.act + 1
+		Auth.tier = "free"
+		for _, id in ipairs(Core.Modules.activeList()) do
+			local d = Core.Modules.describe(id)
+			if d and d.Tier == "premium" then pcall(Core.Modules.unload, id) end
+		end
+		net.fail(net.view[code] and code or "default")
+		notify("ks.state.expired", "ks.session.ended", "Warning")
+	end
+	connect(gui.Destroying, function() net.begin() net.act = net.act + 1 end) -- cerrar el hub detiene esperas y revalidaciones
+
+	function net.create(my, id) -- POST /v1/session
+		local env, code = net.call("POST", "/v1/session", { provider = id, userId = player.UserId, placeId = game.PlaceId, coreVersion = Config.Version })
+		if my ~= net.seq then return nil, "stale" end
+		if not env then return nil, code end
+		if not env.ok then return nil, net.code(env) end
+		local d = env.data
+		if type(d) ~= "table" or type(d.sessionId) ~= "string" or #d.sessionId ~= 32 or d.sessionId:find("[^%x]") or type(d.pollSecret) ~= "string" or #d.pollSecret ~= 43
+			or d.pollSecret:find("[^%w%-_]") or d.startUrl ~= net.base() .. "/s/" .. d.sessionId then return nil, "badresponse" end
+		sessions[d.sessionId] = { poll = d.pollSecret } -- el pollSecret no sale de aqui
+		return d.sessionId, { startUrl = d.startUrl, expiresAt = d.expiresAt }
+	end
+	function net.validate(my, key) -- POST /v1/key/validate
+		local env, code = net.call("POST", "/v1/key/validate", { key = key, userId = player.UserId, placeId = game.PlaceId, coreVersion = Config.Version })
+		if my ~= net.seq then return nil, "stale" end
+		if not env then return nil, code end
+		if not env.ok then return nil, net.code(env) end
+		local d = env.data
+		if type(d) ~= "table" or type(d.token) ~= "string" or #d.token ~= 43 or d.tier ~= "premium" or type(d.expiresAt) ~= "number" then return nil, "badresponse" end
+		activate(d.token, d.expiresAt)
+		return true
+	end
+
+	function Providers.createSession(id) -- devuelve sessionId, { startUrl, expiresAt } | nil, codigo
+		if not Providers.map[id] then return nil, "unknown" end
+		return net.create(net.begin(), id)
+	end
+	function Providers.checkStatus(sessionId) -- GET /v1/session/:id con X-Poll-Secret + nonce. "pending" | "completed" (Premium ya activado) | nil, codigo
+		local s = sessions[sessionId]
+		if not s then return nil, "unknown" end
+		local my = net.seq -- si el usuario hace otra cosa mientras tanto, esta respuesta se descarta
+		local env, code = net.call("GET", "/v1/session/" .. sessionId, nil, { ["X-Poll-Secret"] = s.poll })
+		if my ~= net.seq then return nil, "stale" end
+		if not env then return nil, code end
+		if env.ok and env.status == "pending" then return "pending" end
+		if env.ok then
+			local d = env.data
+			if type(d) ~= "table" or d.state ~= "completed" or type(d.token) ~= "string" or #d.token ~= 43 or d.tier ~= "premium" or type(d.expiresAt) ~= "number" then return nil, "badresponse" end
+			sessions[sessionId] = nil
+			activate(d.token, d.expiresAt)
+			return "completed"
+		end
+		if env.status ~= "rate_limited" then sessions[sessionId] = nil end
+		return nil, net.code(env)
+	end
+	function Auth.validate(key) return net.validate(net.begin(), key) end -- true solo si el backend confirma; si no: nil, codigo
 	Auth.Providers = Providers
 	Providers.register({ id = "LootLabs", name = "ks.prov.lootlabs", desc = "ks.prov.lootlabs.desc", badge = "LL" })
 	Providers.register({ id = "Linkvertise", name = "ks.prov.linkvertise", desc = "ks.prov.linkvertise.desc", badge = "LV" })
@@ -1736,8 +1899,6 @@ do
 		if #k < 8 or #k > 128 or k:find("[^%w%-_]") then return nil end
 		return k
 	end
-
-	local function detailFor(code) return code == "nobackend" and "ks.detail.nobackend" or "ks.detail.pending" end
 
 	local function renderInfo()
 		if not ui then return end
@@ -1841,29 +2002,82 @@ do
 		popup = { catcher = catcher, scale = scale }
 	end
 
-	-- Acciones (Etapa B: sin backend). Nunca fingen exito: el resultado honesto es ConnectionError con el motivo.
+	-- Acciones. Nunca fingen exito: el resultado honesto es el estado con el motivo.
+	function net.deliver(url) -- copia el enlace y, si el executor lo permite, intenta abrirlo (no se comprueba que se abriera)
+		local copied = setclipboard ~= nil and pcall(setclipboard, url)
+		if cfg.OpenBrowser ~= false then
+			local okS, GS = pcall(game.GetService, game, "GuiService")
+			if okS and GS then pcall(function() GS:OpenBrowserWindow(url) end) end
+		end
+		return copied == true
+	end
+	function net.poll(sid, my) -- espera a que el backend confirme la sesion (postback de LootLabs); termina al cancelar, completar o fallar
+		task.spawn(function()
+			local deadline, fails = os.clock() + (tonumber(cfg.PollMaxSeconds) or 2100), 0
+			local every = tonumber(cfg.PollInterval) or 3
+			while my == net.seq and os.clock() < deadline do
+				task.wait(every)
+				if my ~= net.seq then return end
+				local st, code = Providers.checkStatus(sid)
+				if my ~= net.seq or code == "stale" then return end
+				if st == "completed" then net.done() return end
+				if st == "pending" then fails = 0
+				elseif code == "rate_limited" then task.wait(10)
+				elseif code == "expired" then net.fail("sessionexpired") return
+				elseif code == "invalid" or code == "revoked" or code == "unknown" then net.fail(code == "unknown" and "sessionexpired" or code) return
+				else
+					fails = fails + 1
+					if fails >= 3 then net.fail(code) return end
+				end
+			end
+			if my == net.seq then net.fail("sessionexpired") end
+		end)
+	end
+	function net.done() -- tras activar: primera entrada = pantalla de carga y HUD en Premium; desde Ajustes la ventana queda mostrando "Premium activado"
+		notify("ks.state.activated", "ks.detail.activated", "Success")
+		if ui then ui.input.Text = "" end
+		if KS.gating then KS.finish() end
+	end
 	function KS.getKey(id)
 		local def = Providers.get(id)
-		if not def then return false end
-		local sessionId, code = Providers.createSession(id)
-		if sessionId then return true end
-		local detail = detailFor(code)
-		setState("ConnectionError", detail)
-		notify(def.name, detail, "Warning")
-		return false
+		if not def or net.busy then return false end
+		local my = net.begin()
+		net.busy = my
+		setState("Authenticating", "ks.detail.creating")
+		local sid, info = net.create(my, id)
+		if net.busy == my then net.busy = nil end
+		if not sid then
+			if info ~= "stale" then net.fail(info) end
+			return false
+		end
+		setState("Ready")
+		KS.link = info.startUrl
+		if net.deliver(info.startUrl) then
+			notify(def.name, "ks.link.copied", "Success", 5)
+		else
+			notify(def.name, "ks.link.manual", "Warning", 6)
+			notify("Brawl Empire", info.startUrl, "Info", 20)
+			print("[BrawlEmpire] " .. info.startUrl) -- ultimo recurso: consola del executor
+		end
+		net.poll(sid, my)
+		return true
 	end
 	function KS.submit(text)
-		if busy then return false end
-		if not KS.cleanKey(text) then
+		if busy or net.busy then return false end
+		local key = KS.cleanKey(text)
+		if not key then
 			setState("InvalidKey", "ks.detail.format") -- fallo de formato: no se envia nada
 			notify("ks.state.invalid", "ks.detail.format", "Error")
 			return false
 		end
-		local ok, code = Auth.validate(KS.cleanKey(text))
-		if ok then return true end
-		local detail = detailFor(code)
-		setState("ConnectionError", detail)
-		notify("ks.state.connection", detail, "Warning")
+		local my = net.begin() -- cancela cualquier espera de enlace anterior
+		net.busy = my
+		setState("Authenticating")
+		local ok, code = net.validate(my, key)
+		if net.busy == my then net.busy = nil end
+		if code == "stale" then return false end
+		if ok then net.done() return true end
+		net.fail(code)
 		return false
 	end
 
@@ -2160,13 +2374,15 @@ do
 	end
 	function KS.quit() -- cierre TOTAL del hub (X en la primera entrada): no carga modulos ni muestra el HUD
 		if KS.loading then return end
+		net.cancel()
 		KS.gating, KS.visible = false, false
 		closePopup()
 		if ui then ui.input.Text = "" end -- la clave escrita nunca se conserva
 		gui:Destroy() -- mismo cierre que la X de la pildora: desconecta todo y restaura la iluminacion
 	end
 	function KS.close()
-		if KS.gating then KS.quit() return end -- en la primera entrada, la X cierra el hub entero (Free solo con "Version Free")
+		if KS.gating then KS.quit() return end
+		net.cancel() -- cerrar la ventana cancela lo que estuviera en vuelo -- en la primera entrada, la X cierra el hub entero (Free solo con "Version Free")
 		if not (ui and KS.visible) then return end
 		KS.visible = false
 		closePopup()
@@ -2176,6 +2392,7 @@ do
 		task.delay(0.2, function() if ui and not KS.visible then ui.layer.Visible = false end end)
 	end
 	function KS.free() -- la version gratuita nunca depende del servicio
+		net.cancel()
 		if KS.gating then KS.finish() else KS.close() end -- primera entrada: carga y HUD en Free
 		notify("Brawl Empire", "ks.free.kept", "Info")
 	end
