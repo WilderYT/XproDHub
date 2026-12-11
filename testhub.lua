@@ -1805,22 +1805,23 @@ do
 	-- UNICO punto de control de Premium: solo estas dos funciones cambian Core.Auth.tier. activate solo se llama tras una respuesta
 	-- ok del backend (Auth.validate o Providers.checkStatus); deactivate al recibir una negativa definitiva o al caducar.
 	local activate, deactivate
-	function net.recheck(act) -- revalida el token EN MEMORIA cada RecheckSeconds; la fecha local nunca basta por si sola
+	function net.recheck(act) -- revalida el token EN MEMORIA cada RecheckSeconds; si no se confirma, Free (sin periodo de gracia)
 		task.spawn(function()
 			local every = tonumber(cfg.RecheckSeconds) or 300
 			while act == net.act do
 				local waited = 0
 				while act == net.act and waited < every do task.wait(1) waited = waited + 1 end
 				if act ~= net.act then return end
-				local env = net.call("POST", "/v1/token/check", { token = net.token, userId = player.UserId })
-				if act ~= net.act then return end -- respuesta tardia de una activacion anterior
-				if env and env.ok then
-					local e = type(env.data) == "table" and env.data.expiresAt
-					if type(e) == "number" then net.expiresAt = e end
-				elseif env and (env.status == "invalid" or env.status == "expired" or env.status == "revoked" or env.status == "mismatch") then
-					deactivate(env.status) return
-				elseif net.expiresAt and os.time() >= net.expiresAt then -- sin respuesta valida: se mantiene hasta que caduque
-					deactivate("expired") return
+				local env, code = net.call("POST", "/v1/token/check", { token = net.token, userId = player.UserId })
+				if act ~= net.act then return end -- respuesta de una activacion anterior: no afecta a la actual
+				-- SOLO una respuesta valida mantiene Premium: ok, status ok, tier premium y expiresAt numerico y vigente.
+				-- Cualquier otra cosa (red, timeout, JSON invalido, nonce, estado desconocido, sin expiresAt, vencido) = Free.
+				local d = env and env.ok and env.status == "ok" and type(env.data) == "table" and env.data or nil
+				if d and d.tier == "premium" and type(d.expiresAt) == "number" and d.expiresAt > os.time() then
+					net.expiresAt = d.expiresAt
+				else
+					deactivate(env and (env.ok and "badresponse" or net.code(env)) or code or "default")
+					return
 				end
 			end
 		end)
