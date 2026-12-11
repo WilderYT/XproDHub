@@ -1,0 +1,886 @@
+===== AUDITORIA F1: DIFERENCIAS =====
+
+===== src/index.ts =====
+--- src/index.ts	2026-12-09 22:02:01.000000000 -0600
++++ /data/data/com.termux/files/home/f1_audit_temp/BrawlEmpire/backend/src/index.ts	2026-12-10 22:28:54.000000000 -0600
+@@ -17,8 +17,11 @@
+ app.post('/v1/token/check', async (c) => toResponse(await checkToken(makeCtx(c.env), await readJson(c.req.raw))))
+ app.get('/s/:id', async (c) => toResponse(await checkpoint(makeCtx(c.env), c.req.param('id'))))
+ app.get('/r/lootlabs', async (c) => toResponse(await lootlabsReturn(makeCtx(c.env), c.req.query('s'), c.req.query('t'))))
+-app.get('/pb/lootlabs/:secret', async (c) =>
+-  toResponse(await lootlabsPostback(makeCtx(c.env), c.req.param('secret'), { click_id: c.req.query('click_id'), unique_id: c.req.query('unique_id') })))
++// LootLabs documenta GET; POST se acepta tambien (mismos parametros en la query) por si el panel lo usa. El secreto en la ruta sigue siendo obligatorio.
++const postback = (method: string) => async (c: { env: Env; req: { param(n: string): string; query(n: string): string | undefined } }) =>
++  toResponse(await lootlabsPostback(makeCtx(c.env), c.req.param('secret'), { click_id: c.req.query('click_id'), unique_id: c.req.query('unique_id') }, method))
++app.get('/pb/lootlabs/:secret', postback('GET'))
++app.post('/pb/lootlabs/:secret', postback('POST'))
+ // Linkvertise: rutas reservadas para la Etapa E (no implementadas)
+ app.notFound(() => toResponse({ kind: 'text', http: 404, text: 'Not found' }))
+ app.onError((err) => {
+
+===== src/services/sessions.ts =====
+--- src/services/sessions.ts	2026-12-09 22:01:42.000000000 -0600
++++ /data/data/com.termux/files/home/f1_audit_temp/BrawlEmpire/backend/src/services/sessions.ts	2026-12-10 22:30:22.000000000 -0600
+@@ -2,15 +2,15 @@
+ import { getProvider } from '../providers'
+ import { fail, ok, type Reply } from '../reply'
+ import { pages } from '../pages'
+-import { deriveKey, hmacHex, randomId, randomToken, safeEqual } from '../security'
++import { deriveKey, hmacHex, randomId, randomToken, safeEqual, userBucket } from '../security'
+ import type { Ctx } from '../types'
+ import { isNonce, isPlaceId, isSessionId, isToken, isUserId, isVersion } from '../validate'
+ import { hit } from './ratelimit'
+-import { issueToken, type KeyRow } from './keys'
++import { issuePollToken, keyProblem, type KeyRow } from './keys'
+ 
+ export interface SessionRow {
+   id: string; provider: string; user_id: number; poll_hash: string; return_hash: string; provider_url: string
+-  state: string; tasks: number; expires_at: number; completed_at: number | null
++  state: string; tasks: number; created_at: number; expires_at: number; completed_at: number | null
+ }
+ 
+ export function getSession(ctx: Ctx, id: string): Promise<SessionRow | null> {
+@@ -30,7 +30,7 @@
+   const st = provider.status(cfg)
+   if (st !== 'ready') return fail('unavailable', st, 'Provider not available', nonce)
+   const now = ctx.now()
+-  if (!(await hit(ctx.env.DB, 'sess:u:' + b.userId, 5, 3600, now))) return fail('rate_limited', 'too_many_sessions', 'Too many sessions, try later', nonce)
++  if (!(await hit(ctx.env.DB, await userBucket(cfg.hmacSecret, 'sess:u:', b.userId), 5, 3600, now))) return fail('rate_limited', 'too_many_sessions', 'Too many sessions, try later', nonce)
+ 
+   const id = randomId()
+   const pollSecret = randomToken()
+@@ -70,12 +70,15 @@
+   const now = ctx.now()
+   if (row.state === 'pending') {
+     if (now > row.expires_at) return { kind: 'html', http: 410, html: pages.expired() }
+-    return { kind: 'html', http: 200, html: pages.waiting() } // aun sin postback: no hay key
++    ctx.log('return.waiting', { tasks: row.tasks }) // aun sin postback: NO hay key (el regreso del navegador nunca la crea)
++    return { kind: 'html', http: 200, html: pages.waiting(row.tasks, cfg.lootlabs?.minTasks ?? 1, Math.max(0, now - row.created_at)) }
+   }
++  if (row.state !== 'completed') { ctx.log('return.bad_state'); return { kind: 'html', http: 503, html: pages.unavailable() } } // estado desconocido: falla seguro
+   const key = await ctx.env.DB.prepare('SELECT * FROM keys WHERE session_id = ?').bind(row.id).first<KeyRow>()
+-  if (!key) return { kind: 'html', http: 404, html: pages.notFound() }
+-  if (key.status === 'revoked') return { kind: 'html', http: 410, html: pages.revoked() }
+-  if (now >= key.expires_at) return { kind: 'html', http: 410, html: pages.expired() }
++  if (!key) { ctx.log('return.no_key'); return { kind: 'html', http: 503, html: pages.unavailable() } } // no deberia ocurrir: completed y key nacen en la misma transaccion
++  const bad = keyProblem(ctx, key, now)
++  if (bad) return { kind: 'html', http: 410, html: bad.status === 'revoked' ? pages.revoked() : bad.status === 'expired' ? pages.expired() : pages.unavailable() }
++  ctx.log('return.key_shown')
+   return { kind: 'html', http: 200, html: pages.key(await deriveKey(cfg.hmacSecret, row.id), Math.round(cfg.keyTtlSec / 3600)) }
+ }
+ 
+@@ -93,19 +96,23 @@
+     if (now > s.expires_at) return fail('expired', 'session_expired', 'Session expired', nonce)
+     return ok('pending', { state: 'pending', tasks: s.tasks }, nonce)
+   }
++  if (s.state !== 'completed') { ctx.log('poll.bad_state'); return fail('invalid', 'bad_state', 'Invalid session state', nonce) } // estado desconocido: falla seguro
+   const key = await ctx.env.DB.prepare('SELECT * FROM keys WHERE session_id = ?').bind(s.id).first<KeyRow>()
+-  if (!key) return fail('invalid', 'no_key', 'No key', nonce)
+-  if (key.status === 'revoked') return fail('revoked', 'key_revoked', 'Key revoked', nonce)
+-  if (now >= key.expires_at) return fail('expired', 'key_expired', 'Key expired', nonce)
+-  const token = await issueToken(ctx, cfg.hmacSecret, key, now)
+-  return ok('ok', { state: 'completed', token, tier: 'premium', expiresAt: key.expires_at }, nonce)
++  if (!key || key.user_id !== s.user_id) return fail('invalid', 'no_key', 'No key', nonce)
++  const bad = keyProblem(ctx, key, now)
++  if (bad) return fail(bad.status, bad.code, bad.msg, nonce)
++  const t = await issuePollToken(ctx, cfg.hmacSecret, key, s.id, now) // idempotente: repetir el polling devuelve el mismo token
++  if (!t.ok) return fail(t.status, t.code, t.msg, nonce)
++  return ok('ok', { state: 'completed', token: t.token, tier: 'premium', expiresAt: key.expires_at }, nonce)
+ }
+ 
+-async function cleanup(ctx: Ctx, now: number, keyTtlSec: number): Promise<void> {
++export async function cleanup(ctx: Ctx, now: number, keyTtlSec: number): Promise<void> {
+   const old = now - 7 * 86400
+   await ctx.env.DB.batch([
+     ctx.env.DB.prepare('DELETE FROM rate WHERE window_start < ?').bind(now - 86400),
+     ctx.env.DB.prepare('DELETE FROM tokens WHERE expires_at < ?').bind(old),
++    ctx.env.DB.prepare('DELETE FROM key_foreign_users WHERE key_id IN (SELECT id FROM keys WHERE expires_at < ?)').bind(old),
++    ctx.env.DB.prepare('DELETE FROM postback_log WHERE at < ? OR id NOT IN (SELECT id FROM postback_log ORDER BY id DESC LIMIT 500)').bind(old),
+     ctx.env.DB.prepare('DELETE FROM keys WHERE expires_at < ?').bind(old),
+     ctx.env.DB.prepare('DELETE FROM conversions WHERE created_at < ?').bind(old - keyTtlSec),
+     ctx.env.DB.prepare("DELETE FROM sessions WHERE (state = 'pending' AND expires_at < ?) OR (completed_at IS NOT NULL AND completed_at < ?)").bind(old, old - keyTtlSec),
+
+===== src/security.ts =====
+--- src/security.ts	2026-12-09 22:00:26.000000000 -0600
++++ /data/data/com.termux/files/home/f1_audit_temp/BrawlEmpire/backend/src/security.ts	2026-12-10 22:28:02.000000000 -0600
+@@ -40,6 +40,15 @@
+ export async function deriveKey(secret: string, sessionId: string): Promise<string> {
+   return 'BE-' + base32(await hmacRaw(secret, 'key:' + sessionId)).slice(0, 26) // 130 bits
+ }
++// Token de sesion de polling DETERMINISTA por sesion: repetir el polling devuelve el MISMO token (emision idempotente);
++// una respuesta perdida se recupera consultando otra vez. Solo se guarda su hash.
++export async function deriveToken(secret: string, sessionId: string): Promise<string> {
++  return base64url(await hmacRaw(secret, 'ptok:' + sessionId)) // 32 bytes -> 43 caracteres
++}
++// Bucket de rate limit por userId declarado, sin guardar el userId en claro
++export async function userBucket(secret: string, prefix: string, userId: number): Promise<string> {
++  return prefix + (await hmacHex(secret, 'rate-user', String(userId))).slice(0, 32)
++}
+ // Comparacion en tiempo constante (para la ruta secreta del postback)
+ export function safeEqual(a: string, b: string): boolean {
+   const x = enc.encode(a), y = enc.encode(b)
+
+===== src/validate.ts =====
+--- src/validate.ts	2026-12-09 22:00:26.000000000 -0600
++++ /data/data/com.termux/files/home/f1_audit_temp/BrawlEmpire/backend/src/validate.ts	2026-12-10 22:28:02.000000000 -0600
+@@ -6,5 +6,23 @@
+ export const isKey = (v: unknown): v is string => typeof v === 'string' && /^BE-[A-Z2-7]{26}$/.test(v)
+ export const isToken = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{43}$/.test(v)
+ export const isVersion = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9._-]{1,16}$/.test(v)
+-// unique_id de LootLabs: formato no documentado -> se acepta texto corto y seguro, y se rechaza todo lo demas
+-export const isUniqueId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(v)
++// Parametros del postback de LootLabs. Se clasifica su "forma" para diagnosticar (sin guardar el valor):
++// placeholder = el panel no sustituyo la macro ({CLICK_ID} llego literal), missing = no vino, bad_format/too_long/control_chars = valor raro.
++export type Shape = 'valid' | 'valid_case' | 'ok' | 'missing' | 'placeholder' | 'bad_format' | 'too_long' | 'control_chars'
++const PLACEHOLDER = /[{}<>[\]%$]|click_?id|unique_?id/i
++export function classifyClickId(v: unknown): { ok: true; value: string; shape: Shape } | { ok: false; shape: Shape } {
++  if (typeof v !== 'string' || v.trim() === '') return { ok: false, shape: 'missing' }
++  const t = v.trim()
++  if (t.length > 128) return { ok: false, shape: 'too_long' }
++  const lower = t.toLowerCase() // se tolera mayuscula (misma sesion); el formato sigue siendo estricto
++  if (/^[0-9a-f]{32}$/.test(lower)) return { ok: true, value: lower, shape: t === lower ? 'valid' : 'valid_case' }
++  return { ok: false, shape: PLACEHOLDER.test(t) ? 'placeholder' : 'bad_format' }
++}
++// unique_id: formato no documentado -> cualquier texto imprimible hasta 256 caracteres (se guarda solo su HMAC como clave de deduplicacion)
++export function classifyUniqueId(v: unknown): { ok: true; value: string; shape: Shape } | { ok: false; shape: Shape } {
++  if (typeof v !== 'string' || v.trim() === '') return { ok: false, shape: 'missing' }
++  if (v.length > 256) return { ok: false, shape: 'too_long' }
++  if (/[\u0000-\u001f\u007f]/.test(v)) return { ok: false, shape: 'control_chars' }
++  if (/^\{[^}]*\}$|^\[[^\]]*\]$|^<[^>]*>$|^%[^%]*%$|^\$\{.*\}$/.test(v.trim())) return { ok: false, shape: 'placeholder' }
++  return { ok: true, value: v, shape: 'ok' }
++}
+
+===== src/pages.ts =====
+--- src/pages.ts	2026-12-09 22:01:04.000000000 -0600
++++ /data/data/com.termux/files/home/f1_audit_temp/BrawlEmpire/backend/src/pages.ts	2026-12-10 22:28:02.000000000 -0600
+@@ -10,7 +10,10 @@
+ export const pages = {
+   key: (key: string, hours: number) => page('Brawl Empire — Key', '<h1>✅ Key generada / Key generated</h1><code>' + key + '</code>'
+     + '<p>Cópiala y pégala en Brawl Empire → Enter Key. Válida ' + hours + ' h.<br>Copy it and paste it into Brawl Empire → Enter Key.</p>'),
+-  waiting: () => page('Brawl Empire — Verificando', '<h1>⏳ Verificando tareas…</h1><p>Esperando la confirmación de LootLabs. Esta página se actualiza sola.<br>Waiting for LootLabs confirmation.</p>', 3),
++  // Sigue refrescando mientras la sesion este pendiente. Muestra cuantas tareas ha confirmado LootLabs (dato no sensible) para diagnosticar.
++  waiting: (tasks = 0, need = 1, waitedSec = 0) => page('Brawl Empire — Verificando', '<h1>⏳ Verificando tareas…</h1><p>Esperando la confirmación de LootLabs. Esta página se actualiza sola.<br>Waiting for LootLabs confirmation.</p>'
++    + '<p>Tareas confirmadas / Confirmed tasks: ' + Math.max(0, Math.floor(tasks)) + '/' + Math.max(1, Math.floor(need)) + '</p>'
++    + (waitedSec >= 90 ? '<p>Si ya completaste todo y esto no avanza, LootLabs aún no ha confirmado las tareas al servidor. Espera un momento o vuelve a pulsar Get Key en Brawl Empire.<br>If you already finished and this does not move, LootLabs has not confirmed the tasks to the server yet.</p>' : ''), 3),
+   expired: () => page('Brawl Empire — Expirada', '<h1>Sesión expirada / Session expired</h1><p>Vuelve a pulsar Get Key en Brawl Empire.</p>'),
+   revoked: () => page('Brawl Empire — Revocada', '<h1>Key revocada / Key revoked</h1><p>Vuelve a pulsar Get Key en Brawl Empire.</p>'),
+   notFound: () => page('Brawl Empire', '<h1>Enlace no válido / Invalid link</h1><p>Vuelve a pulsar Get Key en Brawl Empire.</p>'),
+
+===== README_DEPLOY.md =====
+--- README_DEPLOY.md	2026-12-10 09:24:03.000000000 -0600
++++ /data/data/com.termux/files/home/f1_audit_temp/BrawlEmpire/backend/README_DEPLOY.md	2026-12-10 22:33:14.000000000 -0600
+@@ -7,7 +7,7 @@
+ ## 0. Qué hace
+ - `POST /v1/session` crea una sesión de LootLabs: cifra (Redirect API) el destino `…/r/lootlabs?s=<sesión>&t=<token de retorno>` y prepara `LOOTLABS_LINK_URL&puid=<sesión>&data=<cifrado>`.
+ - `GET /s/:id` redirige al enlace de LootLabs (lo que el Hub copia al portapapeles).
+-- `GET /pb/lootlabs/<LOOTLABS_POSTBACK_SECRET>` recibe la **Postback API** (una petición por tarea): `unique_id` único, `click_id` = sesión, **IP descartada**. Al llegar a `LOOTLABS_MIN_TASKS` tareas → sesión completada y key registrada (solo su hash).
++- `GET /pb/lootlabs/<LOOTLABS_POSTBACK_SECRET>` recibe la **Postback API** (una petición por tarea): `unique_id` único, `click_id` = sesión, **IP descartada**. Al llegar a `LOOTLABS_MIN_TASKS` tareas → sesión completada y key registrada (solo su hash) **en una única transacción D1**; el `unique_id` se guarda como HMAC. También acepta POST. Cada postback con secreto válido deja una fila en `postback_log` (diagnóstico, ver abajo).
+ - `GET /r/lootlabs` es el regreso del navegador (Redirect API). **No confirma nada**: muestra la key solo si el postback ya completó la sesión; si no, "Verificando…".
+ - `GET /v1/session/:id` (cabecera `X-Poll-Secret`), `POST /v1/key/validate`, `POST /v1/token/check`: para el Hub (Etapa F).
+ - Linkvertise: **no implementado** (crear una sesión devuelve `unavailable / not_implemented`).
+@@ -41,7 +41,8 @@
+ | `SESSION_TTL_MINUTES` | `30` |
+ 
+ ## 3. Base de datos D1
+-Storage & databases → D1 → `brawl-empire-db` → **Console** → pega el contenido de `migrations/0001_init.sql` → Execute.
++Storage & databases → D1 → `brawl-empire-db` → **Console** → pega el contenido de `migrations/0001_init.sql` → Execute (**ya hecho en la Etapa D.2**).
++**Etapas F/F.1 — migración 0002 (PENDIENTE, no aplicada en producción):** después, en la misma consola, pega `migrations/0002_foreign_users.sql` → Execute. Crea `key_foreign_users` (hashes HMAC, nunca el userId), `postback_log` y dos columnas de `keys`. Se aplica **una sola vez** y **antes** de desplegar el código nuevo. Esta versión de 0002 sustituye a la de la Etapa F (que guardaba `user_id`): como nunca se aplicó, no hay nada que migrar. Si la consola no acepta varias sentencias, ejecuta una a una: el `CREATE TABLE` y luego cada `ALTER TABLE`. Un `ALTER TABLE … ADD COLUMN` repetido da error `duplicate column`: significa que ya estaba aplicada.
+ Database ID ya puesto en `wrangler.jsonc` (Etapa D.2): `1aba9aa4-5bbc-4fd9-9980-312593921b23` (no es secreto).
+ (⚠️ Comprobar que la consola del panel acepta varias sentencias seguidas; si no, ejecutarlas de una en una.)
+ 
+@@ -66,4 +67,19 @@
+ 4. Confirmar en la práctica (pendiente, no documentado): que el postback llega con `click_id` también cuando se usa `&data=`.
+ 
+ ## 7. Pruebas locales
+-`cd backend && npm install && npm test` (o `bash Tools/checks/run_checks.sh`, paso 12). Mocks solo en `test/`.
++`cd backend && npm install && npm test` (o `bash Tools/checks/run_checks.sh`, paso 12). Mocks solo en `test/`. Las pruebas aplican 0001 y 0002 en orden.
++
++## Diagnóstico del regreso de LootLabs (Etapa F.1)
++Si la página `/r/lootlabs` se queda en "Verificando tareas…" (el navegador volvió pero el postback no completó la sesión), consulta en la **Console de D1** (funciona desde el móvil):
++```sql
++SELECT datetime(at,'unixepoch') t, outcome, sid8, tasks, need, cid_shape, uid_shape, uid_len, method, note FROM postback_log ORDER BY id DESC LIMIT 20;
++```
++- **Ninguna fila** → LootLabs no está llamando al Worker: revisa en el panel de LootLabs (*Advanced → Postback*) que la URL sea exactamente `PUBLIC_BASE_URL/pb/lootlabs/<LOOTLABS_POSTBACK_SECRET>?click_id=…&unique_id=…` con los marcadores que muestre el panel (copiados tal cual), y que el valor del secreto coincida con el de Cloudflare (sin mostrarlo en ningún sitio).
++- `bad_secret` → el secreto de la URL del panel no coincide con `LOOTLABS_POSTBACK_SECRET`.
++- `bad_params` con `placeholder` → el panel no sustituyó el marcador (`{CLICK_ID}`/`{UNIQUE_ID}` llegó literal); `missing` → el parámetro no llegó.
++- `unknown_session` → `click_id` no es una de nuestras sesiones (¿`puid` no devuelto?).
++- `duplicate` con `other_session` → LootLabs repite `unique_id` entre sesiones (p. ej. por visitante): habría que cambiar la deduplicación a por-sesión (una línea en `postback.ts`/migración).
++- `accepted_insufficient` → llegan tareas pero menos que `LOOTLABS_MIN_TASKS`.
++- `completed` → la sesión se completó; la página de regreso debe mostrar la key al refrescar.
++La consola del Worker (eventos `postback.*`) requiere activar **Observability** en el Worker (paso manual en el panel; no se cambió `wrangler.jsonc`).
++
+
+===== test/d1mock.ts =====
+--- test/d1mock.ts	2026-12-09 22:02:18.000000000 -0600
++++ /data/data/com.termux/files/home/f1_audit_temp/BrawlEmpire/backend/test/d1mock.ts	2026-12-10 22:28:54.000000000 -0600
+@@ -3,23 +3,24 @@
+ import { readFileSync } from 'node:fs'
+ import type { D1Like, D1Prepared, D1Result } from '../src/types'
+ 
+-export function makeD1(): D1Like & { raw: DatabaseSync } {
++export function makeD1(): D1Like & { raw: DatabaseSync; faults: { when?: (sql: string) => boolean } } {
++  const faults: { when?: (sql: string) => boolean } = {} // SOLO pruebas: simula una caida de D1 en una sentencia concreta
+   const db = new DatabaseSync(':memory:')
+-  db.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'))
++  for (const f of ['0001_init.sql', '0002_foreign_users.sql']) db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8')) // se aplican en orden, como en D1
+   const prepare = (sql: string): D1Prepared & { exec(): D1Result } => {
+     let args: unknown[] = []
+     const norm = () => args.map((a) => (a === undefined ? null : a)) as (string | number | null)[]
+     const p = {
+       bind(...v: unknown[]) { args = v; return p },
+-      async first<T>() { return ((db.prepare(sql).get(...norm()) as T) ?? null) },
++      async first<T>() { if (faults.when?.(sql)) throw new Error('D1 simulated failure'); return ((db.prepare(sql).get(...norm()) as T) ?? null) },
+       async all<T>() { return { results: db.prepare(sql).all(...norm()) as T[], meta: {} } },
+       async run() { return p.exec() },
+-      exec(): D1Result { const r = db.prepare(sql).run(...norm()); return { meta: { changes: Number(r.changes) } } },
++      exec(): D1Result { if (faults.when?.(sql)) throw new Error('D1 simulated failure'); const r = db.prepare(sql).run(...norm()); return { meta: { changes: Number(r.changes) } } },
+     }
+     return p
+   }
+   return {
+-    raw: db,
++    raw: db, faults,
+     prepare,
+     async batch(stmts) { // D1 ejecuta un batch como una transaccion
+       db.exec('BEGIN')
+
+===== test/lootlabs.test.ts =====
+--- test/lootlabs.test.ts	2026-12-09 22:03:03.000000000 -0600
++++ /data/data/com.termux/files/home/f1_audit_temp/BrawlEmpire/backend/test/lootlabs.test.ts	2026-12-10 22:29:14.000000000 -0600
+@@ -181,7 +181,7 @@
+   assert.equal((await checkpoint(t.ctx, s.sessionId) as any).http, 410)
+ })
+ 
+-test('poll: pollSecret obligatorio; al completarse entrega token; un token nuevo revoca el anterior', async () => {
++test('poll: pollSecret obligatorio; al completarse entrega token; repetir el polling devuelve el MISMO token (F.1)', async () => {
+   const t = setup()
+   const s = await newSession(t)
+   assert.equal(body(await pollSession(t.ctx, s.sessionId, 'B'.repeat(43), nonce())).status, 'invalid')
+@@ -190,8 +190,12 @@
+   assert.equal(r1.ok, true); assert.equal(r1.data.tier, 'premium'); assert.equal(r1.data.expiresAt, t.now() + 24 * 3600)
+   assert.equal(body(await checkToken(t.ctx, { token: r1.data.token, userId: 42, nonce: nonce() })).status, 'ok')
+   const r2 = body(await pollSession(t.ctx, s.sessionId, s.pollSecret, nonce()))
++  assert.equal(r2.data.token, r1.data.token, 'emision idempotente: el mismo token')
++  assert.equal(body(await checkToken(t.ctx, { token: r1.data.token, userId: 42, nonce: nonce() })).status, 'ok', 'el token ya entregado NO se invalida')
++  // una validacion MANUAL posterior si sustituye al token (un unico token activo por key)
++  const v = body(await validateKey(t.ctx, { key: await deriveKey(HMAC, s.sessionId), userId: 42, nonce: nonce() }))
+   assert.equal(body(await checkToken(t.ctx, { token: r1.data.token, userId: 42, nonce: nonce() })).status, 'revoked')
+-  assert.equal(body(await checkToken(t.ctx, { token: r2.data.token, userId: 42, nonce: nonce() })).status, 'ok')
++  assert.equal(body(await checkToken(t.ctx, { token: v.data.token, userId: 42, nonce: nonce() })).status, 'ok')
+ })
+ 
+ test('validar key: valida, invalida, formato, minusculas, nonce devuelto', async () => {
+
+===== ARCHIVOS NUEVOS F1 =====
+
+===== migrations/0002_foreign_users.sql =====
+-- BRAWL EMPIRE key backend - migracion 0002 (Etapas F y F.1). NO esta aplicada en produccion: se edita directamente.
+-- Aplicar DESPUES de 0001_init.sql y UNA sola vez. No borra ni reescribe datos existentes.
+
+-- Revocacion por 5 userId AJENOS DISTINTOS (no por 5 intentos repetidos).
+-- El userId ajeno NUNCA se guarda: solo HMAC-SHA256(APP_HMAC_SECRET, 'foreign-user:' || key_id || ':' || userId) en hex.
+-- Incluir key_id en el mensaje evita que el mismo userId produzca el mismo hash en dos keys (sin correlacion entre keys).
+CREATE TABLE IF NOT EXISTS key_foreign_users (
+  key_id TEXT NOT NULL,
+  user_hash TEXT NOT NULL,                -- 64 hex; no reversible sin el secreto
+  first_seen INTEGER NOT NULL,
+  PRIMARY KEY (key_id, user_hash)         -- un mismo identificador ajeno cuenta UNA sola vez
+);
+ALTER TABLE keys ADD COLUMN revoked_at INTEGER;
+ALTER TABLE keys ADD COLUMN revoke_reason TEXT;   -- 'foreign_users' cuando la revoca el sistema
+
+-- Diagnostico de postbacks (F.1/H): UNA fila por postback con el secreto correcto y el RESULTADO. Sin secretos, sin IP, sin returnToken,
+-- sin pollSecret, sin keys y sin el unique_id completo: solo los 8 primeros caracteres del click_id (sessionId) y la "forma" de los parametros.
+-- Consulta desde la consola D1:  SELECT datetime(at,'unixepoch') t, outcome, sid8, tasks, need, cid_shape, uid_shape, uid_len, method, note FROM postback_log ORDER BY id DESC LIMIT 20;
+CREATE TABLE IF NOT EXISTS postback_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  outcome TEXT NOT NULL,       -- completed | accepted_insufficient | accepted_late | duplicate | bad_params | unknown_session | session_not_pending | session_expired | bad_secret
+  sid8 TEXT,
+  tasks INTEGER,
+  need INTEGER,
+  cid_shape TEXT,              -- click_id: valid | valid_case | missing | placeholder | bad_format | too_long
+  uid_shape TEXT,              -- unique_id: ok | missing | placeholder | too_long | control_chars
+  uid_len INTEGER,
+  method TEXT,
+  note TEXT                    -- duplicate: same_session | other_session
+);
+CREATE INDEX IF NOT EXISTS idx_postback_log_at ON postback_log (at);
+
+===== test/f1.test.ts =====
+// PRUEBAS SIMULADAS (Etapa F.1): A) HMAC de userId ajenos, C) polling/token idempotente, D) postback transaccional, E) estados. D1 y LootLabs simulados.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { setup, newSession, pb, nonce, body, count, dumpDb, HMAC, type T } from './helpers'
+import { validateKey, checkToken } from '../src/services/keys'
+import { pollSession, lootlabsReturn, cleanup } from '../src/services/sessions'
+import { deriveKey, hmacHex } from '../src/security'
+
+async function completed(t: T, userId = 42) {
+  const s = await newSession(t, userId)
+  await pb(t, s.sessionId, 'u_' + s.sessionId.slice(0, 6))
+  return { s, key: await deriveKey(HMAC, s.sessionId) }
+}
+const poll = async (t: T, s: { sessionId: string; pollSecret: string }) => body(await pollSession(t.ctx, s.sessionId, s.pollSecret, nonce()))
+const activeTokens = (t: T) => count(t, 'SELECT COUNT(*) c FROM tokens WHERE revoked = 0')
+
+// ---------------------------------------------------------------- A. HMAC de userId ajenos
+test('A: los userId ajenos NO se almacenan en ninguna tabla (solo HMAC por key); la revocacion sigue siendo al 5.o distinto', async () => {
+  const t = setup()
+  const { key } = await completed(t)
+  const foreign = [7654321981, 7654321982, 7654321983, 7654321984, 7654321985]
+  for (const f of foreign.slice(0, 4)) { await validateKey(t.ctx, { key, userId: f, nonce: nonce() }); await validateKey(t.ctx, { key, userId: f, nonce: nonce() }) } // repetidos
+  assert.equal(count(t, "SELECT COUNT(*) c FROM keys WHERE status = 'active'"), 1, '4 distintos (8 intentos) no revocan')
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM key_foreign_users'), 4)
+  await validateKey(t.ctx, { key, userId: foreign[4], nonce: nonce() })
+  assert.equal((t.DB.raw.prepare('SELECT status, revoke_reason FROM keys').get() as any).status, 'revoked')
+  const dump = dumpDb(t)
+  for (const f of foreign) assert.ok(!dump.includes(String(f)), 'el userId ajeno ' + f + ' no aparece en ninguna tabla')
+  const cols = (t.DB.raw.prepare('PRAGMA table_info(key_foreign_users)').all() as any[]).map((c) => c.name).sort()
+  assert.deepEqual(cols, ['first_seen', 'key_id', 'user_hash'])
+  const keyId = (t.DB.raw.prepare('SELECT id FROM keys').get() as any).id
+  const rows = t.DB.raw.prepare('SELECT user_hash FROM key_foreign_users').all() as any[]
+  assert.equal(rows.length, 5)
+  for (const r of rows) assert.match(r.user_hash, /^[0-9a-f]{64}$/)
+  const expected = await hmacHex(HMAC, 'foreign-user', keyId + ':' + foreign[0])
+  assert.ok(rows.some((r) => r.user_hash === expected), 'el hash es HMAC-SHA256(secreto, "foreign-user:" + key_id + ":" + userId)')
+})
+
+test('A: el mismo userId ajeno produce hashes DISTINTOS en keys distintas (sin correlacion) y el propietario no cuenta', async () => {
+  const t = setup()
+  const a = await completed(t, 42), b = await completed(t, 43)
+  await validateKey(t.ctx, { key: a.key, userId: 9000000001, nonce: nonce() })
+  await validateKey(t.ctx, { key: b.key, userId: 9000000001, nonce: nonce() })
+  const h = (t.DB.raw.prepare('SELECT user_hash FROM key_foreign_users').all() as any[]).map((r) => r.user_hash)
+  assert.equal(h.length, 2); assert.notEqual(h[0], h[1])
+  for (let i = 0; i < 6; i++) await validateKey(t.ctx, { key: a.key, userId: 42, nonce: nonce() }) // el dueno de a, repetido
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM key_foreign_users'), 2)
+})
+
+test('A: revocar la key revoca TODOS sus tokens (manual y de polling) y la limpieza borra los hashes', async () => {
+  const t = setup()
+  const { s, key } = await completed(t)
+  const p = await poll(t, s)
+  const m = body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() })).data.token
+  for (let i = 1; i <= 5; i++) await validateKey(t.ctx, { key, userId: 8000000000 + i, nonce: nonce() })
+  assert.equal(activeTokens(t), 0)
+  assert.equal(body(await checkToken(t.ctx, { token: m, userId: 42, nonce: nonce() })).status, 'revoked')
+  assert.equal(body(await checkToken(t.ctx, { token: p.data.token, userId: 42, nonce: nonce() })).status, 'revoked')
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM key_foreign_users'), 5)
+  t.advance(24 * 3600 + 8 * 86400)
+  await cleanup(t.ctx, t.now(), 24 * 3600)
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM key_foreign_users'), 0, 'limpieza de registros')
+})
+
+test('A: los buckets de rate limit tampoco guardan el userId en claro', async () => {
+  const t = setup()
+  await newSession(t, 6543210987)
+  await validateKey(t.ctx, { key: 'BE-' + 'A'.repeat(26), userId: 6543210987, nonce: nonce() })
+  assert.ok(!(t.DB.raw.prepare('SELECT bucket FROM rate').all() as any[]).some((r) => String(r.bucket).includes('6543210987')))
+})
+
+// ---------------------------------------------------------------- C. polling / tokens idempotentes
+test('C: repetir el polling devuelve el MISMO token y no invalida el entregado', async () => {
+  const t = setup()
+  const { s } = await completed(t)
+  const first = await poll(t, s)
+  assert.equal(first.status, 'ok')
+  for (let i = 0; i < 10; i++) {
+    const r = await poll(t, s)
+    assert.equal(r.data.token, first.data.token)
+    assert.equal(body(await checkToken(t.ctx, { token: first.data.token, userId: 42, nonce: nonce() })).status, 'ok')
+  }
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM tokens'), 1)
+  assert.equal(first.data.token.length, 43)
+})
+
+test('C: respuesta perdida -> un nuevo polling recupera el mismo token valido', async () => {
+  const t = setup()
+  const { s } = await completed(t)
+  await poll(t, s) // esta respuesta "se pierde" (el Hub nunca la recibe)
+  t.advance(30)
+  const again = await poll(t, s)
+  assert.equal(again.status, 'ok')
+  assert.equal(body(await checkToken(t.ctx, { token: again.data.token, userId: 42, nonce: nonce() })).status, 'ok')
+  assert.equal(activeTokens(t), 1)
+})
+
+test('C: polling concurrente y respuestas desordenadas -> un unico token activo, todos iguales', async () => {
+  const t = setup()
+  const { s } = await completed(t)
+  const rs = await Promise.all([1, 2, 3, 4, 5, 6].map(() => poll(t, s)))
+  assert.equal(new Set(rs.map((r) => r.data.token)).size, 1)
+  assert.equal(activeTokens(t), 1)
+  const reversed = [...rs].reverse() // se procesan en otro orden: da igual
+  for (const r of reversed) assert.equal(body(await checkToken(t.ctx, { token: r.data.token, userId: 42, nonce: nonce() })).status, 'ok')
+})
+
+test('C: una validacion manual posterior sustituye al token; el polling repetido NO lo revoca ni emite otro', async () => {
+  const t = setup()
+  const { s, key } = await completed(t)
+  const p = await poll(t, s)
+  const m = body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() })).data.token
+  assert.notEqual(m, p.data.token)
+  assert.equal(body(await checkToken(t.ctx, { token: p.data.token, userId: 42, nonce: nonce() })).status, 'revoked')
+  for (let i = 0; i < 4; i++) { const r = await poll(t, s); assert.equal(r.status, 'revoked'); assert.equal(r.error.code, 'token_superseded'); assert.equal(r.data, null) }
+  assert.equal(body(await checkToken(t.ctx, { token: m, userId: 42, nonce: nonce() })).status, 'ok', 'el token manual sigue valido')
+  assert.equal(activeTokens(t), 1)
+})
+
+test('C: validacion manual ANTES del primer polling: gana el ultimo y siempre queda un unico token activo', async () => {
+  const t = setup()
+  const { s, key } = await completed(t)
+  const m = body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() })).data.token
+  const p = await poll(t, s)
+  assert.equal(p.status, 'ok')
+  assert.equal(activeTokens(t), 1)
+  assert.equal(body(await checkToken(t.ctx, { token: m, userId: 42, nonce: nonce() })).status, 'revoked')
+  assert.equal(body(await checkToken(t.ctx, { token: p.data.token, userId: 42, nonce: nonce() })).status, 'ok')
+})
+
+test('C: carrera validacion manual + polling (+ revocacion) -> nunca mas de un token activo ni token en key revocada', async () => {
+  for (let round = 0; round < 5; round++) {
+    const t = setup()
+    const { s, key } = await completed(t)
+    await Promise.all([poll(t, s), validateKey(t.ctx, { key, userId: 42, nonce: nonce() }), poll(t, s), validateKey(t.ctx, { key, userId: 42, nonce: nonce() })])
+    assert.ok(activeTokens(t) <= 1, 'a lo sumo un token activo (ronda ' + round + ')')
+    await Promise.all([1, 2, 3, 4, 5].map((i) => validateKey(t.ctx, { key, userId: 5550000 + i, nonce: nonce() })).concat([poll(t, s) as any]))
+    assert.equal(activeTokens(t), 0, 'key revocada: ningun token activo')
+    assert.equal((await poll(t, s)).status, 'revoked')
+  }
+})
+
+test('C: caducidad y proteccion por userId declarado se mantienen', async () => {
+  const t = setup()
+  const { s } = await completed(t)
+  const p = await poll(t, s)
+  assert.equal(body(await checkToken(t.ctx, { token: p.data.token, userId: 43, nonce: nonce() })).status, 'invalid', 'otro userId declarado no valida el token')
+  t.advance(24 * 3600 + 1)
+  assert.equal((await poll(t, s)).status, 'expired')
+  assert.equal(body(await checkToken(t.ctx, { token: p.data.token, userId: 42, nonce: nonce() })).status, 'expired')
+})
+
+// ---------------------------------------------------------------- D. postback transaccional
+const orphanCompleted = (t: T) => count(t, "SELECT COUNT(*) c FROM sessions s WHERE s.state = 'completed' AND NOT EXISTS (SELECT 1 FROM keys k WHERE k.session_id = s.id)")
+
+test('D: si la transaccion falla a mitad NO queda sesion completed sin key ni conversion; el reintento funciona', async () => {
+  for (const marker of ["INSERT INTO keys", "UPDATE sessions SET state = 'completed'", 'UPDATE sessions SET tasks']) {
+    const t = setup()
+    const s = await newSession(t)
+    t.DB.faults.when = (sql) => sql.includes(marker)
+    await assert.rejects(pb(t, s.sessionId, 'retry-1'), /D1 simulated failure/)
+    assert.equal((t.DB.raw.prepare('SELECT state, tasks FROM sessions').get() as any).state, 'pending', marker)
+    assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 0); assert.equal(count(t, 'SELECT COUNT(*) c FROM conversions'), 0, 'rollback tambien de la conversion')
+    assert.equal(orphanCompleted(t), 0)
+    assert.ok(t.names().includes('postback.batch_failed'))
+    t.DB.faults.when = undefined
+    await pb(t, s.sessionId, 'retry-1') // LootLabs reintenta el mismo unique_id
+    assert.equal((t.DB.raw.prepare('SELECT state, tasks FROM sessions').get() as any).state, 'completed')
+    assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 1); assert.equal(orphanCompleted(t), 0)
+  }
+})
+
+test('D: concurrencia de postbacks distintos -> exactamente una key y una sola transicion a completed', async () => {
+  const t = setup({ LOOTLABS_MIN_TASKS: '3' })
+  const s = await newSession(t)
+  await Promise.all(Array.from({ length: 8 }, (_, i) => pb(t, s.sessionId, 'conc-' + i)))
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 1)
+  const row = t.DB.raw.prepare('SELECT state, tasks FROM sessions').get() as any
+  assert.equal(row.state, 'completed'); assert.equal(row.tasks, 3, 'tasks queda en el numero que completo la sesion')
+  assert.equal(t.names().filter((e) => e === 'key.issued').length, 1)
+  assert.equal(orphanCompleted(t), 0)
+})
+
+test('D: el mismo unique_id concurrente se cuenta una sola vez', async () => {
+  const t = setup({ LOOTLABS_MIN_TASKS: '2' })
+  const s = await newSession(t)
+  await Promise.all([1, 2, 3, 4, 5].map(() => pb(t, s.sessionId, 'same-id')))
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM conversions'), 1)
+  const row = t.DB.raw.prepare('SELECT state, tasks FROM sessions').get() as any
+  assert.equal(row.tasks, 1); assert.equal(row.state, 'pending'); assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 0)
+})
+
+test('D: tras completar, mas postbacks no crean otra key ni cambian la sesion', async () => {
+  const t = setup()
+  const s = await newSession(t)
+  await pb(t, s.sessionId, 'a1')
+  const before = JSON.stringify(t.DB.raw.prepare('SELECT * FROM sessions').all())
+  await pb(t, s.sessionId, 'a2'); await pb(t, s.sessionId, 'a3')
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 1)
+  assert.equal(JSON.stringify(t.DB.raw.prepare('SELECT * FROM sessions').all()), before)
+})
+
+// ---------------------------------------------------------------- E. validacion de estados
+test('E: solo una key con status active emite o valida tokens; estados desconocidos fallan seguro', async () => {
+  const t = setup()
+  const { s, key } = await completed(t)
+  const tok = (await poll(t, s)).data.token
+  for (const st of ['weird', 'ACTIVE', '', 'suspended']) {
+    t.DB.raw.prepare('UPDATE keys SET status = ?').run(st)
+    const v = body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() }))
+    assert.equal(v.ok, false); assert.equal(v.status, 'invalid'); assert.equal(v.data, null, 'estado ' + JSON.stringify(st))
+    const p = await poll(t, s); assert.equal(p.ok, false); assert.equal(p.data, null)
+    const c = body(await checkToken(t.ctx, { token: tok, userId: 42, nonce: nonce() })); assert.equal(c.ok, false)
+    const page = await lootlabsReturn(t.ctx, s.sessionId, (await newReturnToken(t, s.sessionId)))
+    assert.ok(!(page as any).html.includes(key), 'la pagina no muestra la key')
+  }
+  assert.ok(t.names().includes('key.unknown_status'))
+  t.DB.raw.prepare("UPDATE keys SET status = 'active'").run()
+  assert.equal(body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() })).ok, true)
+})
+async function newReturnToken(t: T, sid: string): Promise<string> { // para pruebas: fija un returnToken conocido
+  const tokn = 'R'.repeat(43)
+  t.DB.raw.prepare('UPDATE sessions SET return_hash = ? WHERE id = ?').run(await hmacHex(HMAC, 'ret', tokn), sid)
+  return tokn
+}
+
+test('E: tokens.revoked con valores raros y sesiones en estado desconocido fallan seguro', async () => {
+  const t = setup()
+  const { s } = await completed(t)
+  const tok = (await poll(t, s)).data.token
+  t.DB.raw.prepare('UPDATE tokens SET revoked = 2').run()
+  assert.equal(body(await checkToken(t.ctx, { token: tok, userId: 42, nonce: nonce() })).status, 'revoked')
+  t.DB.raw.prepare("UPDATE sessions SET state = 'weird'").run()
+  const p = await poll(t, s); assert.equal(p.ok, false); assert.equal(p.status, 'invalid')
+  const r = await lootlabsReturn(t.ctx, s.sessionId, await newReturnToken(t, s.sessionId))
+  assert.equal((r as any).http, 503)
+})
+
+===== test/helpers.ts =====
+// SOLO PRUEBAS: entorno simulado compartido (D1 en node:sqlite, LootLabs falso, reloj controlable).
+import { makeD1 } from './d1mock'
+import type { Ctx, Env } from '../src/types'
+import { createSession } from '../src/services/sessions'
+import { lootlabsPostback } from '../src/services/postback'
+
+export const PB = 'p'.repeat(40), HMAC = 'h'.repeat(64), ENC = 'oUxJ2u2ePCkLdIsE80YCcg%3D%3D'
+export type T = ReturnType<typeof setup>
+export function setup(extra: Partial<Env> = {}) {
+  const DB = makeD1()
+  const env: Env = { DB, LOOTLABS_API_KEY: 'k'.repeat(64), LOOTLABS_POSTBACK_SECRET: PB, APP_HMAC_SECRET: HMAC, PUBLIC_BASE_URL: 'https://api.example.workers.dev', LOOTLABS_LINK_URL: 'https://loot-link.com/s?abcd', ...extra }
+  let clock = 1_800_000_000
+  const events: { e: string; d?: Record<string, unknown> }[] = []
+  const calls: { url: string; body: any }[] = []
+  const ctx: Ctx = {
+    env, now: () => clock, log: (e, d) => { events.push({ e, d }) },
+    fetch: async (url, init) => { calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null }); return new Response(JSON.stringify({ type: 'created', request_time: 1, message: ENC }), { status: 200 }) },
+  }
+  return { ctx, DB, env, events, calls, names: () => events.map((x) => x.e), now: () => clock, advance: (s: number) => { clock += s } }
+}
+let n = 0
+export const nonce = () => 'nonceH_' + String(++n).padStart(12, '0')
+export const body = (r: any) => (r.kind === 'json' ? r.body : null)
+export const count = (t: T, sql: string) => (t.DB.raw.prepare(sql).get() as any).c as number
+export async function newSession(t: T, userId = 42) {
+  return body(await createSession(t.ctx, { provider: 'LootLabs', userId, nonce: nonce() })).data as { sessionId: string; pollSecret: string; startUrl: string; expiresAt: number; returnToken?: string }
+}
+export const pb = (t: T, sid: string | undefined, uid: string | undefined, secret = PB, method = 'GET') =>
+  lootlabsPostback(t.ctx, secret, { click_id: sid, unique_id: uid }, method)
+export function dumpDb(t: T): string { // TODO el contenido de TODAS las tablas como texto (para comprobar que algo NO esta almacenado)
+  const tables = (t.DB.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as any[]).map((r) => r.name)
+  return JSON.stringify(tables.map((tb) => [tb, t.DB.raw.prepare('SELECT * FROM ' + tb).all()]))
+}
+
+===== test/keysystem_f.test.ts =====
+// PRUEBAS SIMULADAS (Etapa F): migracion 0002, revocacion por userId ajenos DISTINTOS y contrato del polling. D1 y LootLabs simulados.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+import { makeD1 } from './d1mock'
+import type { Ctx, Env } from '../src/types'
+import { createSession, pollSession } from '../src/services/sessions'
+import { lootlabsPostback } from '../src/services/postback'
+import { validateKey, checkToken } from '../src/services/keys'
+import { deriveKey } from '../src/security'
+
+const PB = 'p'.repeat(40), HMAC = 'h'.repeat(64), ENC = 'oUxJ2u2ePCkLdIsE80YCcg%3D%3D'
+function setup() {
+  const DB = makeD1()
+  const env: Env = { DB, LOOTLABS_API_KEY: 'k'.repeat(64), LOOTLABS_POSTBACK_SECRET: PB, APP_HMAC_SECRET: HMAC, PUBLIC_BASE_URL: 'https://api.example.workers.dev', LOOTLABS_LINK_URL: 'https://loot-link.com/s?abcd' }
+  let clock = 1_800_000_000
+  const logs: string[] = []
+  const ctx: Ctx = { env, now: () => clock, log: (e) => { logs.push(e) }, fetch: async () => new Response(JSON.stringify({ type: 'created', request_time: 1, message: ENC }), { status: 200 }) }
+  return { ctx, DB, logs, advance: (s: number) => { clock += s } }
+}
+let n = 0
+const nonce = () => 'nonceF_' + String(++n).padStart(12, '0')
+const body = (r: any) => (r.kind === 'json' ? r.body : null)
+const count = (t: ReturnType<typeof setup>, sql: string) => (t.DB.raw.prepare(sql).get() as any).c as number
+
+async function issuedKey(t: ReturnType<typeof setup>, userId = 42) {
+  const s = body(await createSession(t.ctx, { provider: 'LootLabs', userId, nonce: nonce() })).data
+  await lootlabsPostback(t.ctx, PB, { click_id: s.sessionId, unique_id: 'u_' + s.sessionId.slice(0, 8) })
+  return { s, key: await deriveKey(HMAC, s.sessionId) }
+}
+
+test('migracion 0002: se aplica sobre una base 0001 con datos y no los toca', () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'))
+  db.prepare("INSERT INTO keys (id, key_hash, session_id, user_id, status, created_at, expires_at, foreign_attempts) VALUES ('k1','h1','s1',42,'active',1,2,3)").run()
+  db.exec(readFileSync(new URL('../migrations/0002_foreign_users.sql', import.meta.url), 'utf8'))
+  const k = db.prepare("SELECT * FROM keys WHERE id = 'k1'").get() as any
+  assert.equal(k.status, 'active'); assert.equal(k.foreign_attempts, 3); assert.equal(k.revoked_at, null); assert.equal(k.revoke_reason, null)
+  db.prepare("INSERT INTO key_foreign_users VALUES ('k1', 'aa', 10)").run()
+  assert.throws(() => db.prepare("INSERT INTO key_foreign_users VALUES ('k1', 'aa', 11)").run()) // PK (key_id, user_hash)
+  assert.ok(!(db.prepare('PRAGMA table_info(key_foreign_users)').all() as any[]).some((c) => c.name === 'user_id'), 'ya no hay columna user_id en claro')
+})
+
+test('el mismo userId ajeno repetido NO revoca (cinco intentos repetidos != cinco userId distintos)', async () => {
+  const t = setup()
+  const { key } = await issuedKey(t)
+  for (let i = 0; i < 12; i++) assert.equal(body(await validateKey(t.ctx, { key, userId: 999, nonce: nonce() })).status, 'mismatch')
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM key_foreign_users'), 1)
+  assert.equal(count(t, 'SELECT foreign_attempts c FROM keys'), 12)
+  assert.equal(count(t, "SELECT COUNT(*) c FROM keys WHERE status = 'active'"), 1)
+  assert.equal(body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() })).status, 'ok') // el dueno sigue entrando
+})
+
+test('cinco userId ajenos DISTINTOS revocan la key y todos sus tokens; el dueno no cuenta', async () => {
+  const t = setup()
+  const { key } = await issuedKey(t)
+  const tok = body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() })).data.token
+  for (let i = 1; i <= 4; i++) { await validateKey(t.ctx, { key, userId: 100 + i, nonce: nonce() }); await validateKey(t.ctx, { key, userId: 42, nonce: nonce() }) } // el dueno entre medias: no suma
+  assert.equal(count(t, "SELECT COUNT(*) c FROM keys WHERE status = 'active'"), 1)
+  assert.equal(body(await validateKey(t.ctx, { key, userId: 105, nonce: nonce() })).status, 'mismatch') // el quinto distinto tambien recibe mismatch (no se filtra la revocacion)
+  const row = t.DB.raw.prepare('SELECT status, revoke_reason, revoked_at FROM keys').get() as any
+  assert.deepEqual({ ...row }, { status: 'revoked', revoke_reason: 'foreign_users', revoked_at: 1_800_000_000 })
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM key_foreign_users'), 5)
+  assert.equal(body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() })).status, 'revoked')
+  assert.equal(body(await checkToken(t.ctx, { token: tok, userId: 42, nonce: nonce() })).status, 'revoked')
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM tokens WHERE revoked = 0'), 0)
+  await validateKey(t.ctx, { key, userId: 777, nonce: nonce() }) // con la key revocada no se registran mas filas
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM key_foreign_users'), 5)
+})
+
+test('la revocacion es por key: otra key del mismo dueno no se ve afectada', async () => {
+  const t = setup()
+  const a = await issuedKey(t, 42)
+  const b = await issuedKey(t, 42)
+  for (let i = 1; i <= 5; i++) await validateKey(t.ctx, { key: a.key, userId: 500 + i, nonce: nonce() })
+  assert.equal(body(await validateKey(t.ctx, { key: a.key, userId: 42, nonce: nonce() })).status, 'revoked')
+  assert.equal(body(await validateKey(t.ctx, { key: b.key, userId: 42, nonce: nonce() })).status, 'ok')
+})
+
+test('polling: exige nonce en query Y X-Poll-Secret; cualquiera de los dos solo -> bad_request; secreto ajeno -> invalid', async () => {
+  const t = setup()
+  const s = body(await createSession(t.ctx, { provider: 'LootLabs', userId: 42, nonce: nonce() })).data
+  const good = nonce()
+  assert.equal(body(await pollSession(t.ctx, s.sessionId, undefined, good)).status, 'bad_request')       // sin cabecera
+  assert.equal(body(await pollSession(t.ctx, s.sessionId, s.pollSecret, undefined)).status, 'bad_request') // sin nonce
+  assert.equal(body(await pollSession(t.ctx, s.sessionId, s.pollSecret, 'corto')).status, 'bad_request')   // nonce invalido
+  assert.equal(body(await pollSession(t.ctx, s.sessionId, 'x'.repeat(43), nonce())).status, 'invalid')       // secreto de otra sesion
+  const r = body(await pollSession(t.ctx, s.sessionId, s.pollSecret, good))
+  assert.equal(r.status, 'pending'); assert.equal(r.nonce, good) // el nonce vuelve en la respuesta
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM tokens'), 0)       // sin postback no hay token
+})
+
+test('polling: el token solo se entrega con postback completado y a quien tiene el pollSecret', async () => {
+  const t = setup()
+  const s = body(await createSession(t.ctx, { provider: 'LootLabs', userId: 42, nonce: nonce() })).data
+  await lootlabsPostback(t.ctx, PB, { click_id: s.sessionId, unique_id: 'only1' })
+  const other = body(await createSession(t.ctx, { provider: 'LootLabs', userId: 43, nonce: nonce() })).data
+  assert.equal(body(await pollSession(t.ctx, s.sessionId, other.pollSecret, nonce())).status, 'invalid') // pollSecret de OTRA sesion
+  const r = body(await pollSession(t.ctx, s.sessionId, s.pollSecret, nonce()))
+  assert.equal(r.status, 'ok'); assert.equal(r.data.state, 'completed'); assert.equal(r.data.tier, 'premium')
+  assert.equal(body(await checkToken(t.ctx, { token: r.data.token, userId: 42, nonce: nonce() })).status, 'ok')
+  assert.equal(body(await checkToken(t.ctx, { token: r.data.token, userId: 43, nonce: nonce() })).status, 'invalid')
+})
+
+test('polling: limite de 40 consultas por minuto y sesion; la ventana se reinicia', async () => {
+  const t = setup()
+  const s = body(await createSession(t.ctx, { provider: 'LootLabs', userId: 42, nonce: nonce() })).data
+  let last = ''
+  for (let i = 0; i < 41; i++) last = body(await pollSession(t.ctx, s.sessionId, s.pollSecret, nonce())).status
+  assert.equal(last, 'rate_limited')
+  t.advance(61)
+  assert.equal(body(await pollSession(t.ctx, s.sessionId, s.pollSecret, nonce())).status, 'pending')
+})
+
+test('Auth.validate: key expirada tras 24 h -> expired (sin token)', async () => {
+  const t = setup()
+  const { key } = await issuedKey(t)
+  t.advance(24 * 3600 + 1)
+  const r = body(await validateKey(t.ctx, { key, userId: 42, nonce: nonce() }))
+  assert.equal(r.status, 'expired'); assert.equal(r.data, null)
+})
+
+===== test/postback_h.test.ts =====
+// PRUEBAS SIMULADAS (Etapa F.1 / H): fallo real "Verificando tareas..." — enlace, postback, regreso del navegador y diagnostico. D1 y LootLabs simulados.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { setup, newSession, pb, nonce, body, count, dumpDb, PB, HMAC, type T } from './helpers'
+import { pollSession, lootlabsReturn } from '../src/services/sessions'
+import { lootlabsPostback } from '../src/services/postback'
+import { toResponse } from '../src/http'
+import { ENCRYPTOR_URL } from '../src/providers/lootlabs'
+import { deriveKey, hmacHex } from '../src/security'
+
+const log = (t: T) => t.DB.raw.prepare('SELECT * FROM postback_log ORDER BY id').all() as any[]
+const lastLog = (t: T) => log(t).at(-1)
+async function withReturn(t: T) { // sesion + returnToken (viaja dentro del destino cifrado enviado a LootLabs)
+  const s = await newSession(t)
+  const dest: string = t.calls.at(-1)!.body.destination_url
+  return { s, rt: new URL(dest).searchParams.get('t')!, dest }
+}
+
+test('H1 enlace: puid = sessionId, data = destino cifrado de ESA sesion, solo hashes en D1', async () => {
+  const t = setup()
+  const { s, rt, dest } = await withReturn(t)
+  assert.equal(t.calls.at(-1)!.url, ENCRYPTOR_URL)
+  const u = new URL(dest)
+  assert.equal(u.origin + u.pathname, 'https://api.example.workers.dev/r/lootlabs')
+  assert.equal(u.searchParams.get('s'), s.sessionId, 'el destino cifrado lleva el id de ESTA sesion')
+  assert.match(rt, /^[A-Za-z0-9_-]{43}$/)
+  const row = t.DB.raw.prepare('SELECT provider_url, return_hash FROM sessions WHERE id = ?').get(s.sessionId) as any
+  assert.equal(row.provider_url, 'https://loot-link.com/s?abcd&puid=' + s.sessionId + '&data=oUxJ2u2ePCkLdIsE80YCcg%3D%3D')
+  assert.equal(row.return_hash, await hmacHex(HMAC, 'ret', rt), 'el token del destino cifrado corresponde al return_hash de la sesion')
+  assert.ok(!dumpDb(t).includes(rt) && !dumpDb(t).includes(s.pollSecret), 'returnToken y pollSecret no se guardan en claro')
+})
+
+test('H2 postback correcto: click_id = puid completa la sesion, una sola key', async () => {
+  const t = setup()
+  const { s } = await withReturn(t)
+  const puid = new URL((t.DB.raw.prepare('SELECT provider_url u FROM sessions').get() as any).u).searchParams.get('puid')!
+  assert.equal(puid, s.sessionId)
+  await pb(t, puid, 'unique-A')
+  const row = t.DB.raw.prepare('SELECT state, tasks FROM sessions').get() as any
+  assert.equal(row.state, 'completed'); assert.equal(row.tasks, 1); assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 1)
+  assert.deepEqual(t.names().filter((e) => e.startsWith('postback.') || e.startsWith('session.') || e.startsWith('key.')), ['session.created', 'postback.received', 'postback.accepted', 'session.completed', 'key.issued'])
+  assert.equal(lastLog(t).outcome, 'completed')
+})
+
+test('H3 click_id incorrecto / desconocido / otra forma: no completa nada y queda diagnosticado', async () => {
+  const t = setup()
+  const s = await newSession(t)
+  await pb(t, 'f'.repeat(32), 'u1')                        // formato valido pero sesion inexistente
+  assert.equal(lastLog(t).outcome, 'unknown_session'); assert.equal(lastLog(t).sid8, 'ffffffff')
+  await pb(t, '{CLICK_ID}', 'u2')                          // macro sin sustituir
+  assert.equal(lastLog(t).outcome, 'bad_params'); assert.equal(lastLog(t).cid_shape, 'placeholder')
+  await pb(t, 'abc', 'u3')
+  assert.equal(lastLog(t).cid_shape, 'bad_format')
+  await pb(t, undefined, 'u4'); assert.equal(lastLog(t).cid_shape, 'missing')
+  await pb(t, '', 'u5'); assert.equal(lastLog(t).cid_shape, 'missing')
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 0)
+  assert.equal((t.DB.raw.prepare('SELECT state FROM sessions').get() as any).state, 'pending')
+  assert.ok(t.names().includes('postback.unknown_session') && t.names().includes('postback.bad_params'))
+  await pb(t, s.sessionId.toUpperCase(), 'u6')              // misma sesion en mayusculas: se tolera
+  assert.equal(lastLog(t).cid_shape, 'valid_case'); assert.equal((t.DB.raw.prepare('SELECT state FROM sessions').get() as any).state, 'completed')
+})
+
+test('H4 parametros faltantes o invalidos de unique_id', async () => {
+  const t = setup()
+  const s = await newSession(t)
+  await pb(t, s.sessionId, undefined); assert.equal(lastLog(t).uid_shape, 'missing')
+  await pb(t, s.sessionId, '{UNIQUE_ID}'); assert.equal(lastLog(t).uid_shape, 'placeholder')
+  await pb(t, s.sessionId, 'x'.repeat(300)); assert.equal(lastLog(t).uid_shape, 'too_long')
+  await pb(t, s.sessionId, 'a\nb'); assert.equal(lastLog(t).uid_shape, 'control_chars')
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 0)
+  // formatos reales plausibles de unique_id (con "+", "=", "/", espacios, >128) ya NO se descartan en silencio
+  await pb(t, s.sessionId, 'Ab+/9=_x y'); assert.equal((t.DB.raw.prepare('SELECT state FROM sessions').get() as any).state, 'completed')
+})
+
+test('H5 unique_id duplicado: misma sesion y otra sesion se distinguen en el diagnostico', async () => {
+  const t = setup({ LOOTLABS_MIN_TASKS: '2' })
+  const a = await newSession(t, 1), b = await newSession(t, 2)
+  await pb(t, a.sessionId, 'dup'); await pb(t, a.sessionId, 'dup')
+  assert.equal(lastLog(t).outcome, 'duplicate'); assert.equal(lastLog(t).note, 'same_session')
+  await pb(t, b.sessionId, 'dup')
+  assert.equal(lastLog(t).note, 'other_session', 'si LootLabs repite unique_id entre visitas/sesiones, el diagnostico lo muestra')
+  assert.equal((t.DB.raw.prepare('SELECT tasks FROM sessions WHERE id = ?').get(b.sessionId) as any).tasks, 0)
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 0)
+  assert.ok(!dumpDb(t).includes('"dup"'), 'el unique_id se guarda solo como HMAC')
+})
+
+test('H6 minTasks: por debajo no hay key, al llegar exactamente a minTasks se completa; la pagina de espera muestra el avance', async () => {
+  const t = setup({ LOOTLABS_MIN_TASKS: '3' })
+  const { s, rt } = await withReturn(t)
+  await pb(t, s.sessionId, 't1'); await pb(t, s.sessionId, 't2')
+  assert.equal(lastLog(t).outcome, 'accepted_insufficient'); assert.equal(lastLog(t).tasks, 2); assert.equal(lastLog(t).need, 3)
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 0)
+  assert.ok(t.names().includes('postback.insufficient_tasks'))
+  const w = await lootlabsReturn(t.ctx, s.sessionId, rt) as any
+  assert.ok(w.html.includes('Confirmed tasks: 2/3'))
+  assert.equal(body(await pollSession(t.ctx, s.sessionId, s.pollSecret, nonce())).status, 'pending')
+  await pb(t, s.sessionId, 't3')
+  assert.equal(lastLog(t).outcome, 'completed'); assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 1)
+})
+
+test('H7 postbacks concurrentes con minTasks: una key', async () => {
+  const t = setup({ LOOTLABS_MIN_TASKS: '2' })
+  const s = await newSession(t)
+  await Promise.all(['c1', 'c2', 'c3', 'c4'].map((u) => pb(t, s.sessionId, u)))
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 1); assert.equal(t.names().filter((e) => e === 'session.completed').length, 1)
+})
+
+test('H8 regreso ANTES del postback: espera sin key (y nunca crea una); DESPUES: muestra la key; la espera cambia a la key', async () => {
+  const t = setup()
+  const { s, rt } = await withReturn(t)
+  for (let i = 0; i < 5; i++) {
+    const r = await lootlabsReturn(t.ctx, s.sessionId, rt) as any
+    assert.equal(r.http, 200); assert.ok(r.html.includes('Verificando tareas')); assert.ok(r.html.includes('http-equiv="refresh"'), 'sigue refrescando')
+  }
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 0, 'volver del navegador NO emite keys')
+  assert.equal((t.DB.raw.prepare('SELECT state FROM sessions').get() as any).state, 'pending')
+  t.advance(120)
+  assert.ok(((await lootlabsReturn(t.ctx, s.sessionId, rt)) as any).html.includes('no avanza'), 'tras 90 s la espera explica el posible problema')
+  await pb(t, s.sessionId, 'ok1') // llega el postback
+  const key = await deriveKey(HMAC, s.sessionId)
+  const r = await lootlabsReturn(t.ctx, s.sessionId, rt) as any
+  assert.equal(r.http, 200); assert.ok(r.html.includes(key)); assert.ok(!r.html.includes('http-equiv="refresh"'), 'la pagina de key ya no refresca')
+  const resp = toResponse(r)
+  assert.match(resp.headers.get('cache-control') ?? '', /no-store/, 'sin cache')
+  assert.equal((await lootlabsReturn(t.ctx, s.sessionId, 'Z'.repeat(43)) as any).http, 404)
+})
+
+test('H9 sesion expirada: regreso, polling y postback tardio', async () => {
+  const t = setup()
+  const { s, rt } = await withReturn(t)
+  t.advance(31 * 60)
+  assert.equal((await lootlabsReturn(t.ctx, s.sessionId, rt) as any).http, 410)
+  assert.equal(body(await pollSession(t.ctx, s.sessionId, s.pollSecret, nonce())).status, 'expired')
+  await pb(t, s.sessionId, 'late')
+  assert.equal(lastLog(t).outcome, 'session_expired'); assert.equal(count(t, 'SELECT COUNT(*) c FROM keys'), 0)
+  const off = setup({ APP_HMAC_SECRET: undefined }) // servicio no configurado
+  assert.equal((await lootlabsReturn(off.ctx, s.sessionId, rt) as any).http, 503)
+})
+
+test('H10 secreto incorrecto: 404, sin efectos y como mucho una fila de diagnostico por minuto', async () => {
+  const t = setup()
+  const s = await newSession(t)
+  for (let i = 0; i < 20; i++) assert.equal(((await pb(t, s.sessionId, 'x' + i, 'wrong-secret')) as any).http, 404)
+  assert.equal(count(t, "SELECT COUNT(*) c FROM postback_log WHERE outcome = 'bad_secret'"), 1)
+  assert.equal(count(t, 'SELECT COUNT(*) c FROM conversions'), 0)
+  t.advance(61); await pb(t, s.sessionId, 'x', 'wrong-secret')
+  assert.equal(count(t, "SELECT COUNT(*) c FROM postback_log WHERE outcome = 'bad_secret'"), 2)
+  assert.ok(t.names().filter((e) => e === 'postback.bad_secret').length === 21)
+})
+
+test('H11 POST tambien se procesa (mismos parametros) y se registra el metodo', async () => {
+  const t = setup()
+  const s = await newSession(t)
+  await lootlabsPostback(t.ctx, PB, { click_id: s.sessionId, unique_id: 'post-1' }, 'POST')
+  assert.equal(lastLog(t).method, 'POST'); assert.equal((t.DB.raw.prepare('SELECT state FROM sessions').get() as any).state, 'completed')
+})
+
+test('H12 registros seguros: ni secretos, ni returnToken, ni pollSecret, ni keys, ni unique_id completo en logs o en postback_log', async () => {
+  const t = setup()
+  const { s, rt } = await withReturn(t)
+  await pb(t, s.sessionId, 'secret-unique-777'); await pb(t, s.sessionId, 'secret-unique-777'); await pb(t, 'f'.repeat(32), 'q'); await pb(t, s.sessionId, 'z', 'bad')
+  await lootlabsReturn(t.ctx, s.sessionId, rt); await pollSession(t.ctx, s.sessionId, s.pollSecret, nonce())
+  const key = await deriveKey(HMAC, s.sessionId)
+  const everything = JSON.stringify(t.events) + JSON.stringify(log(t))
+  for (const [name, v] of Object.entries({ postbackSecret: PB, hmacSecret: HMAC, returnToken: rt, pollSecret: s.pollSecret, key, uniqueId: 'secret-unique-777', apiKey: 'k'.repeat(64) }))
+    assert.ok(!everything.includes(v), name + ' no debe aparecer en registros')
+  assert.ok(!JSON.stringify(log(t)).includes(s.sessionId), 'postback_log solo guarda 8 caracteres del click_id')
+  assert.ok(log(t).every((r) => r.sid8 === null || r.sid8.length === 8))
+})
+
+test('H13 eventos estructurados cubren todos los casos pedidos', async () => {
+  const t = setup({ LOOTLABS_MIN_TASKS: '2' })
+  const s = await newSession(t)
+  await pb(t, s.sessionId, 'e1', 'bad'); await pb(t, undefined, 'e1'); await pb(t, 'f'.repeat(32), 'e1')
+  await pb(t, s.sessionId, 'e1'); await pb(t, s.sessionId, 'e1'); await pb(t, s.sessionId, 'e2')
+  for (const e of ['postback.received', 'postback.bad_secret', 'postback.bad_params', 'postback.unknown_session', 'postback.duplicate', 'postback.accepted', 'postback.insufficient_tasks', 'session.completed', 'key.issued'])
+    assert.ok(t.names().includes(e), 'falta el evento ' + e)
+})
